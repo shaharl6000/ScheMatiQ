@@ -183,44 +183,56 @@ export function ColumnInspectorDrawer({
     setSaving(true);
     try {
       if (mode === 'create' || !column) {
-        await schemaAPI.addColumn(sessionId, {
+        const added = await schemaAPI.addColumn(sessionId, {
           name: trimmedName,
           definition: definition.trim(),
           rationale: rationale.trim() || undefined,
           allowed_values: valueKind === 'category' && allowedValues.length > 0 ? allowedValues : undefined,
         });
-        // Apply value_kind if non-default.
+        // The backend canonicalizes the typed name ("Court Name" -> "court_name").
+        // Every follow-up call must use the key it returns, not the typed text.
+        const createdName = added.column?.name || trimmedName;
+        // add-column has no value_kind field, so apply a non-default kind with a
+        // metadata-only edit.
         if (valueKind && valueKind !== 'free_text') {
           try {
             await schemaAPI.editColumn(sessionId, {
-              old_name: trimmedName,
-              value_kind: valueKind as any,
+              old_name: createdName,
+              value_kind: valueKind,
               allowed_values: valueKind === 'category' ? allowedValues : undefined,
               reprocess: false,
-            } as any);
-          } catch {
-            // Non-fatal: column was still created.
+            });
+          } catch (err: any) {
+            // The column exists; only the kind failed. Say so instead of
+            // silently leaving it as free text.
+            toast({
+              title: 'Column added, but its value kind was not saved',
+              description: err?.response?.data?.detail || err?.message || 'Edit the column to set it again.',
+              variant: 'destructive',
+            });
           }
         }
         toast({ title: 'Column added', description: trimmedName });
         onOpenChange(false);
-        onSaved(trimmedName, true);
-        if (andReextract) onSaveAndReextract(trimmedName);
+        onSaved(createdName, true);
+        if (andReextract) onSaveAndReextract(createdName);
       } else {
-        const request: Record<string, any> = {
+        const currentDisplayed = column.display_name || column.name;
+        const renaming = trimmedName !== currentDisplayed && trimmedName !== column.name;
+        const updated = await schemaAPI.editColumn(sessionId, {
           old_name: column.name,
           definition: definition.trim(),
           rationale: rationale.trim(),
           value_kind: valueKind,
           allowed_values: valueKind === 'category' ? allowedValues : [],
           reprocess: false,
-        };
-        const currentDisplayed = column.display_name || column.name;
-        if (trimmedName !== currentDisplayed && trimmedName !== column.name) {
-          request.new_name = trimmedName;
-        }
-        const targetCol = request.new_name || column.name;
-        await schemaAPI.editColumn(sessionId, request as any);
+          ...(renaming ? { new_name: trimmedName } : {}),
+        });
+        // A rename is canonicalized too. The renamed column keeps the typed text
+        // as its display_name (or as its name when it was already canonical).
+        const targetCol = renaming
+          ? updated.columns?.find((c) => c.display_name === trimmedName || c.name === trimmedName)?.name || trimmedName
+          : column.name;
         toast({ title: 'Schema column updated', description: trimmedName });
         onOpenChange(false);
         onSaved(targetCol, false);

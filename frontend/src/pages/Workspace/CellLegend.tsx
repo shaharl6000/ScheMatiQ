@@ -29,10 +29,6 @@ const LEGEND_ITEMS: Array<{ sample: ReactNode; text: string }> = [
 
 const EXTRA_SEMANTIC_ITEMS: Array<{ sample: ReactNode; text: string }> = [
   {
-    sample: <span className="workspace-legend-sample workspace-legend-verified">value</span>,
-    text: 'Verified by you in this browser.',
-  },
-  {
     sample: <span className="workspace-legend-sample workspace-legend-edited">value</span>,
     text: 'Manually edited value (human override).',
   },

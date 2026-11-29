@@ -534,6 +534,7 @@ export interface EditColumnRequest {
   rationale?: string;
   new_name?: string; // For renaming
   allowed_values?: string[]; // Closed set of valid values
+  value_kind?: string; // category | identifier | free_text | number | date
   reprocess?: boolean; // Whether to reprocess documents (default: true on backend, set false for metadata-only edits)
 }
 
@@ -583,6 +584,7 @@ export interface SchemaEditResponse {
   status: string;
   message: string;
   columns?: ColumnInfo[];  // Updated columns returned from backend
+  column?: ColumnInfo;  // add-column only: the created column, with its canonical name
   reprocessing?: boolean;
   reprocessing_required?: boolean;
 }

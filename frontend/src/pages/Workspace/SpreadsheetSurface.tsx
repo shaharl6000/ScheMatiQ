@@ -182,13 +182,13 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
   onRedo,
   onRecordEdit,
   applyCellUpdatesRef,
+  deleteColumnsRef,
   cellFormatKeyRef,
   onNewProject,
   onImportProject,
   sessionMissing,
   compactRows,
   flatSortMode,
-  verifiedCells,
   onInspectColumn,
   extractingColumns,
   layoutRevision,
@@ -279,6 +279,10 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
   // cell-format key, so the parent formats the cell the user sees even when
   // the grid is sorted or filtered.
   cellFormatKeyRef?: MutableRefObject<((visualRow: number, visualCol: number) => string | null) | null>;
+  // Filled with deleteSchemaColumns so deletes started outside the grid (the
+  // Column Inspector) get the same undo/redo snapshot and double-fire guard as
+  // the context menu and Schema sheet, instead of a bare API call.
+  deleteColumnsRef?: MutableRefObject<((names: string[]) => void) | null>;
   // Empty-state actions. Closing the New Project dialog previously left the
   // workbook as a dead end whose only way forward was the File menu, which is
   // itself unreachable on narrow viewports.
@@ -294,8 +298,6 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
   // When true, disables visual cell merging on the Data sheet so Handsontable
   // column sorting works safely even when documents/units span multiple rows.
   flatSortMode?: boolean;
-  // Cell keys ("rowId:colKey") marked human-verified in this browser.
-  verifiedCells?: Set<string>;
   // Opens the slide-over Column Inspector drawer for the given schema column.
   onInspectColumn?: (columnName: string) => void;
   // Column canonical names currently being extracted/filled (shows shimmer).
@@ -1381,8 +1383,6 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
     if (formatClasses) classes.push(formatClasses);
 
     if (activeSheet === 'data' && column) {
-      const rowId = dataRowIds[row];
-      const cellKey = rowId !== undefined ? `${rowId}:${column.key}` : '';
       if (dataGrounding[row]?.[column.key]) classes.push('has-grounding');
       if (dataConfirmedEmpty[row]?.[column.key]) classes.push('cell-confirmed-empty');
       if (dataUngrounded[row]?.[column.key]) classes.push('cell-ungrounded');
@@ -1391,7 +1391,6 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
         const kind = valueKindByColumn.get(column.key);
         if (kind === 'number' || kind === 'date') classes.push('workspace-cell-numeric');
         if (dataHumanEdited[row]?.[column.key]) classes.push('cell-human-edited');
-        if (cellKey && verifiedCells?.has(cellKey)) classes.push('cell-verified');
       }
     }
     if (classes.length > 0) props.className = classes.join(' ');
@@ -1406,7 +1405,6 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
     dataGrounding,
     dataHumanEdited,
     dataOffList,
-    dataRowIds,
     dataRows,
     dataUngrounded,
     extractingColumns,
@@ -1415,7 +1413,6 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
     semanticGrid,
     sheet,
     valueKindByColumn,
-    verifiedCells,
   ]);
 
   const cellsCallbackRef = useRef(cellsCallback);
@@ -1456,13 +1453,12 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
     }
   }, [applyGroupMerges, formatVersion, gridSize, hotTableRef, sheet.rows, sheetColumns, stableCells]);
 
-  // Repaint cell decorations (verified/AI-updated/extracting badges and
-  // column quality bars) in place when those sets change, preserving scroll
-  // and selection.
-  const firstOverlayRenderRef = useRef(true);
+  // Re-render Handsontable when the extracting columns change so the shimmer on
+  // empty cells appears and clears in place, preserving scroll and selection.
+  const firstExtractingRenderRef = useRef(true);
   useEffect(() => {
-    if (firstOverlayRenderRef.current) {
-      firstOverlayRenderRef.current = false;
+    if (firstExtractingRenderRef.current) {
+      firstExtractingRenderRef.current = false;
       return;
     }
     const hot = hotTableRef.current?.hotInstance;
@@ -1470,7 +1466,7 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
     try {
       hot.render();
     } catch { /* instance may be mid-teardown */ }
-  }, [extractingColumns, hotTableRef, verifiedCells]);
+  }, [extractingColumns, hotTableRef]);
 
   // Recompute row heights in place when the compact-rows toggle flips.
   //
@@ -2084,6 +2080,10 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
     },
     [applyCellUpdates, data.rows, deleteSchemaColumnsRaw, onRecordEdit, onSchemaRefresh, schemaColumns, sessionId, toast],
   );
+
+  useEffect(() => {
+    if (deleteColumnsRef) deleteColumnsRef.current = deleteSchemaColumns;
+  }, [deleteColumnsRef, deleteSchemaColumns]);
 
   const handleBeforeRemoveRow = useCallback(
     (_index: number, _amount: number, physicalRows: number[], _source?: string): boolean | void => {

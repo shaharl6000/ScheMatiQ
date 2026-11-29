@@ -60,7 +60,7 @@ import SkippedDocumentsBanner from '@/components/DataTable/SkippedDocumentsBanne
 import { ViewModeToggle } from '@/components/ViewMode/ViewModeToggle';
 import MissingDocumentsSection from '@/components/SchemaEditor/MissingDocumentsSection';
 import TableFeedbackWidget from '@/components/TableFeedbackWidget/TableFeedbackWidget';
-import api, { configAPI, loadAPI, schemaAPI, schematiqAPI, unitsAPI, describeSkippedAttachments } from '@/services/api';
+import api, { configAPI, loadAPI, schematiqAPI, unitsAPI, describeSkippedAttachments } from '@/services/api';
 import { rememberProject } from '@/utils/recentProjects';
 import { saveBlobAs } from '@/utils/saveFile';
 import type {
@@ -102,7 +102,6 @@ import {
   categoryAllowedKeys,
   chainDataCommittedCallbacks,
   dataEquals,
-  dataRowFormatIds,
   diffPaginatedData,
   documentDisplayName,
   formatCost,
@@ -270,8 +269,6 @@ function Workspace() {
   const editHistory = useEditHistory(100, (undo, redo) => {
     setHistoryCounts((prev) => (prev.undo === undo && prev.redo === redo ? prev : { undo, redo }));
   });
-  // Per-project human-verified cells ("rowId:colKey"), stored in localStorage.
-  const [verifiedCells, setVerifiedCells] = useState<Set<string>>(() => new Set());
   // Slide-over Column Inspector drawer state.
   const [columnInspector, setColumnInspector] = useState<{
     open: boolean;
@@ -342,6 +339,8 @@ function Workspace() {
   // reextraction undo/redo command can replay through the same
   // optimistic-patch/persist/refresh pipeline manual edits use.
   const applyCellUpdatesRef = useRef<((updates: CellUpdate[]) => void) | null>(null);
+  // Filled by SpreadsheetSurface with its undoable column delete (see the prop there).
+  const deleteColumnsRef = useRef<((names: string[]) => void) | null>(null);
   const cancelChatPendingRef = useRef<(() => Promise<boolean>) | null>(null);
   // Row count of the payload currently rendered in the grid. Written eagerly on
   // every commit and re-synced from state below, so a refresh can tell "the
@@ -1522,17 +1521,26 @@ function Workspace() {
         setCommandPaletteOpen((open) => !open);
         return;
       }
-      if (key === 'f' && (activeSheet === 'data' || activeSheet === 'schema' || activeSheet === 'unit')) {
+      if (key === 'f' && sessionId && (activeSheet === 'data' || activeSheet === 'schema' || activeSheet === 'unit')) {
         const target = event.target as HTMLElement | null;
         // Let the user use native/document search if focused inside the source document panel.
         if (target?.closest('.workspace-source-panel')) return;
+        // Keep the browser's own find while typing in a text field (chat composer,
+        // dialogs). Handsontable keeps focus on its own hidden textarea even when
+        // not editing, so text fields inside the grid still open sheet search.
+        const isTextField =
+          target?.tagName === 'INPUT' ||
+          target?.tagName === 'TEXTAREA' ||
+          target?.tagName === 'SELECT' ||
+          Boolean(target?.isContentEditable);
+        if (isTextField && !target?.closest('.handsontable')) return;
         event.preventDefault();
         setInlineSearchOpen(true);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeSheet]);
+  }, [activeSheet, sessionId]);
 
   const importExistingProject = useCallback(async (file: File) => {
     setImportingProject(true);
@@ -1746,21 +1754,6 @@ function Workspace() {
   const openNewProjectDialog = useCallback(() => setProjectDialogOpen(true), []);
   const openImportPicker = useCallback(() => importInputRef.current?.click(), []);
 
-  // Load per-project verified cells from localStorage when session changes.
-  useEffect(() => {
-    if (!sessionId) {
-      setVerifiedCells(new Set());
-      return;
-    }
-    try {
-      const saved = localStorage.getItem(`workspace.verifiedCells.${sessionId}`);
-      const parsed = saved ? JSON.parse(saved) : [];
-      setVerifiedCells(new Set(Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : []));
-    } catch {
-      setVerifiedCells(new Set());
-    }
-  }, [sessionId]);
-
   // Active rows & non-excerpt schema columns used for health metrics,
   // command palette, and column inspector.
   const activeDataSet = useMemo(
@@ -1774,17 +1767,19 @@ function Workspace() {
       ),
     [schema?.schema],
   );
-  const activeRowIds = useMemo(() => dataRowFormatIds(activeDataSet.rows), [activeDataSet.rows]);
 
-  // Table health scan: exact coordinates of ungrounded, off-list, confirmed-empty, and verified cells.
+  // Table health scan: ungrounded, off-list and confirmed-empty cells. Stores the
+  // row index into activeDataSet (the rows the grid renders) and the column NAME;
+  // the grid column is resolved at jump time with propToCol, so the result does
+  // not depend on how many provenance or hidden columns precede schema columns.
+  type HealthCell = { row: number; colName: string };
   const tableHealth = useMemo(() => {
-    const ungrounded: Array<{ row: number; col: number }> = [];
-    const offlist: Array<{ row: number; col: number }> = [];
-    const confirmedEmpty: Array<{ row: number; col: number }> = [];
-    const verified: Array<{ row: number; col: number }> = [];
+    const ungrounded: HealthCell[] = [];
+    const offlist: HealthCell[] = [];
+    const confirmedEmpty: HealthCell[] = [];
     const rows = activeDataSet.rows || [];
     if (rows.length === 0 || nonExcerptSchemaCols.length === 0) {
-      return { ungrounded, offlist, confirmedEmpty, verified };
+      return { ungrounded, offlist, confirmedEmpty };
     }
     const allowedByCol = new Map<string, Set<string>>();
     nonExcerptSchemaCols.forEach((col) => {
@@ -1793,25 +1788,21 @@ function Workspace() {
     });
     rows.forEach((row, rIdx) => {
       const rowData = row.data || {};
-      const rowId = activeRowIds[rIdx];
-      nonExcerptSchemaCols.forEach((col, cIdx) => {
-        const gridCol = cIdx + 2; // 2 provenance cols before schema cols
+      nonExcerptSchemaCols.forEach((col) => {
+        const cell = { row: rIdx, colName: col.name };
         const raw = rowData[col.name];
         if (raw && typeof raw === 'object') {
-          if ((raw as { _ungrounded?: boolean })._ungrounded) ungrounded.push({ row: rIdx, col: gridCol });
-          if ((raw as { _confirmed_empty?: boolean })._confirmed_empty) confirmedEmpty.push({ row: rIdx, col: gridCol });
+          if ((raw as { _ungrounded?: boolean })._ungrounded) ungrounded.push(cell);
+          if ((raw as { _confirmed_empty?: boolean })._confirmed_empty) confirmedEmpty.push(cell);
         }
         const allowed = allowedByCol.get(col.name);
-        if (allowed && isOffListValue(raw, allowed)) offlist.push({ row: rIdx, col: gridCol });
-        if (rowId !== undefined && verifiedCells.has(`${rowId}:${col.name}`)) {
-          verified.push({ row: rIdx, col: gridCol });
-        }
+        if (allowed && isOffListValue(raw, allowed)) offlist.push(cell);
       });
     });
-    return { ungrounded, offlist, confirmedEmpty, verified };
-  }, [activeDataSet.rows, activeRowIds, nonExcerptSchemaCols, verifiedCells]);
+    return { ungrounded, offlist, confirmedEmpty };
+  }, [activeDataSet.rows, nonExcerptSchemaCols]);
 
-  const jumpToHealthCell = useCallback((kind: 'ungrounded' | 'offlist' | 'confirmedEmpty' | 'verified') => {
+  const jumpToHealthCell = useCallback((kind: 'ungrounded' | 'offlist' | 'confirmedEmpty') => {
     const list = tableHealth[kind];
     if (list.length === 0) return;
     const prev = healthJumpCursorRef.current[kind] ?? -1;
@@ -1823,10 +1814,12 @@ function Workspace() {
     window.requestAnimationFrame(() => {
       const hot = hotTableRef.current?.hotInstance;
       if (!hot) return;
-      const visualRow = typeof hot.toVisualRow === 'function' ? hot.toVisualRow(target.row) : target.row;
+      const col = hot.propToCol(target.colName);
+      if (typeof col !== 'number' || col < 0) return;
+      const visualRow = hot.toVisualRow(target.row);
       const r = visualRow != null && visualRow >= 0 ? visualRow : target.row;
-      hot.selectCell(r, target.col);
-      hot.scrollViewportTo(r, target.col);
+      hot.selectCell(r, col);
+      hot.scrollViewportTo(r, col);
     });
   }, [tableHealth]);
 
@@ -1863,6 +1856,7 @@ function Workspace() {
         cellFormats={cellFormats}
         formatVersion={formatVersion}
         hotTableRef={hotTableRef}
+        deleteColumnsRef={deleteColumnsRef}
         searchTermRef={activeSearchTermRef}
         searchApiRef={sheetSearchApiRef}
         onSelectionChange={updateSheetSelection}
@@ -1889,7 +1883,6 @@ function Workspace() {
         sessionMissing={sessionMissing}
         compactRows={compactRows}
         flatSortMode={flatSortMode}
-        verifiedCells={verifiedCells}
         onInspectColumn={handleOpenColumnInspector}
         extractingColumns={extractingColumns}
         layoutRevision={gridLayoutRevision}
@@ -1930,35 +1923,36 @@ function Workspace() {
     window.requestAnimationFrame(() => {
       const hot = hotTableRef.current?.hotInstance;
       if (!hot) return;
-      const schemaCols = (schema?.schema ?? []).filter((c) => !c.name.toLowerCase().endsWith('_excerpt'));
-      const colIdx = schemaCols.findIndex((c) => c.name === columnName);
-      if (colIdx < 0) return;
-      // Data grid has 2 provenance columns (_source_document / _row_name) before schema columns.
-      const gridCol = colIdx + 2;
-      const rowCount = hot.countRows();
-      if (rowCount > 0) {
-        hot.selectCell(0, gridCol);
-        hot.scrollViewportTo(0, gridCol);
+      // Schema columns are keyed by name in the grid, so this resolves the exact
+      // visual column regardless of provenance, legacy _excerpt or moved columns.
+      const col = hot.propToCol(columnName);
+      if (typeof col !== 'number' || col < 0) return;
+      if (hot.countRows() > 0) {
+        hot.selectCell(0, col);
+        hot.scrollViewportTo(0, col);
       }
     });
-  }, [schema?.schema]);
+  }, []);
 
   const jumpToDocument = useCallback((docName: string) => {
     setActiveSheet('data');
     setShowSourcePanel(true);
     window.requestAnimationFrame(() => {
       const hot = hotTableRef.current?.hotInstance;
-      const rows = (dataView === 'by_unit' ? unitData : data).rows || [];
-      const rowIdx = rows.findIndex((r) => {
+      if (!hot) return;
+      // Search the rows the grid actually renders (the aligned/grouped set), then
+      // map to the visual row so a sorted grid lands on the right line.
+      const rowIdx = (activeDataSet.rows || []).findIndex((r) => {
         const raw = r._source_document || r._parent_document || (Array.isArray(r.papers) ? r.papers[0] : '');
         return raw === docName || documentDisplayName(raw) === documentDisplayName(docName);
       });
-      if (hot && rowIdx >= 0) {
-        hot.selectCell(rowIdx, 0);
-        hot.scrollViewportTo(rowIdx, 0);
-      }
+      if (rowIdx < 0) return;
+      const visualRow = hot.toVisualRow(rowIdx);
+      const r = visualRow != null && visualRow >= 0 ? visualRow : rowIdx;
+      hot.selectCell(r, 0);
+      hot.scrollViewportTo(r, 0);
     });
-  }, [data, dataView, unitData]);
+  }, [activeDataSet.rows]);
 
   const commandPaletteItems = useMemo<CommandPaletteItem[]>(() => {
     const hasProject = Boolean(sessionId);
@@ -2344,16 +2338,6 @@ function Workspace() {
                       Not found ({tableHealth.confirmedEmpty.length})
                     </button>
                   )}
-                  {tableHealth.verified.length > 0 && (
-                    <button
-                      type="button"
-                      className="workspace-health-pill is-verified"
-                      onClick={() => jumpToHealthCell('verified')}
-                      title="Jump to next human-verified cell"
-                    >
-                      ✓ Verified ({tableHealth.verified.length})
-                    </button>
-                  )}
                 </div>
               )}
             </div>
@@ -2725,18 +2709,13 @@ function Workspace() {
             requestReextraction([colName]);
           });
         }}
-        onDeleteColumn={async (colName) => {
-          if (!sessionId) return;
-          try {
-            await schemaAPI.deleteColumn(sessionId, colName);
-            toast({ title: 'Column deleted', description: colName });
-            await refreshSchemaOnly();
-          } catch (err: any) {
-            toast({
-              title: 'Column delete failed',
-              description: err?.response?.data?.detail || err?.message || 'Could not delete column.',
-              variant: 'destructive',
-            });
+        // Same undoable path as the context menu and Schema sheet; it toasts and
+        // refreshes the schema itself.
+        onDeleteColumn={(colName) => {
+          if (deleteColumnsRef.current) {
+            deleteColumnsRef.current([colName]);
+          } else {
+            toast({ title: 'Column delete failed', description: 'Open the Data sheet and try again.', variant: 'destructive' });
           }
         }}
       />
