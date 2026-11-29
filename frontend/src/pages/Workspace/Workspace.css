@@ -1065,6 +1065,17 @@
   unicode-bidi: plaintext;
   text-align: var(--workspace-table-text-align, start);
   text-decoration: var(--workspace-table-text-decoration, none);
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
+.workspace-grid-surface[data-compact-rows="true"] .workspace-hot .handsontable td {
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  line-height: 20px;
 }
 
 .workspace-hot .handsontable .handsontableInput {

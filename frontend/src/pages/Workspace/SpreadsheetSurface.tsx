@@ -1492,10 +1492,17 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
     if (!hot) return;
 
     try {
+      hot.updateSettings({
+        wordWrap: !compactRows,
+        autoRowSize: !compactRows,
+        rowHeights: compactRows ? COMPACT_ROW_HEIGHT : undefined,
+      });
       const autoRowSize = hot.getPlugin('autoRowSize');
       if (autoRowSize?.clearCache) {
         autoRowSize.clearCache();
-        autoRowSize.calculateAllRowsHeight?.();
+        if (!compactRows) {
+          autoRowSize.calculateAllRowsHeight?.();
+        }
       }
       hot.render();
       applyGroupMerges();
@@ -2637,6 +2644,7 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
     <div
       ref={setGridContainerRef}
       className="workspace-grid-surface h-full w-full min-h-0 min-w-0"
+      data-compact-rows={compactRows ? 'true' : undefined}
       style={{
         '--workspace-table-font': displayOptions.fontFamily === 'Mono'
           ? 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace'
@@ -2674,8 +2682,9 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
         // out of place). AutoRowSize caches a stable per-row height from the
         // full row, so a row keeps its height at any scroll position. See
         // handsontable/handsontable#493, #1213, #5241.
+        wordWrap={!compactRows}
         autoRowSize={!compactRows}
-        {...(compactRows ? { rowHeights: COMPACT_ROW_HEIGHT } : {})}
+        rowHeights={compactRows ? COMPACT_ROW_HEIGHT : undefined}
         contextMenu={contextMenuConfig}
         filters
         dropdownMenu={dropdownMenuConfig}

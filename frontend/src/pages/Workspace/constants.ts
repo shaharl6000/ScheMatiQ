@@ -59,9 +59,9 @@ export const SHEETS: Array<{ id: SheetId; label: string; group: 'structure' | 'a
 // on) are omitted rather than rendered as clickable no-ops; the formatting
 // toolbar below covers font/bold/align, and the column header dropdown covers
 // sorting and filtering.
-// Row height used when compact rows are on. Matches the 12px table font with
-// single-line padding.
-export const COMPACT_ROW_HEIGHT = 28;
+// Row height used when compact rows are on. Matches the 12px table font and
+// category pills with tight single-line padding.
+export const COMPACT_ROW_HEIGHT = 26;
 
 export const WORKSPACE_MENUS: WorkspaceMenu[] = [
   {
