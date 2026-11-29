@@ -2089,13 +2089,14 @@
 
 .starthub-sentence {
   font-family: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-  font-size: clamp(1.75rem, 3.55vw, 3.2rem);
+  font-size: max(1.125rem, calc(clamp(1.75rem, 3.55vw, 3.2rem) * var(--starthub-font-scale, 1)));
   line-height: 1.48;
   font-weight: 600;
-  letter-spacing: -0.035em;
+  letter-spacing: calc(-0.012em - 0.023em * var(--starthub-font-scale, 1));
   color: hsl(var(--foreground) / 0.88);
   text-align: center;
   text-wrap: balance;
+  transition: font-size 160ms ease-out, letter-spacing 160ms ease-out;
 }
 
 .starthub-docs-clause {
@@ -2261,6 +2262,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .starthub-sentence {
+    transition: none;
+  }
+
   .starthub-slot-pill[data-shimmer="true"]::after,
   .starthub-slot-pill[data-nudging="true"] {
     animation: none;
