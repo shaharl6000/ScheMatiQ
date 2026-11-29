@@ -46,7 +46,8 @@ import DocumentUpload from '@/components/DocumentUpload/DocumentUpload';
 import SkippedDocumentsBanner from '@/components/DataTable/SkippedDocumentsBanner';
 import { ViewModeToggle } from '@/components/ViewMode/ViewModeToggle';
 import MissingDocumentsSection from '@/components/SchemaEditor/MissingDocumentsSection';
-import api, { loadAPI, schematiqAPI, unitsAPI, describeSkippedAttachments } from '@/services/api';
+import TableFeedbackWidget from '@/components/TableFeedbackWidget/TableFeedbackWidget';
+import api, { configAPI, loadAPI, schematiqAPI, unitsAPI, describeSkippedAttachments } from '@/services/api';
 import { rememberProject } from '@/utils/recentProjects';
 import { saveBlobAs } from '@/utils/saveFile';
 import type {
@@ -192,6 +193,7 @@ function Workspace() {
   const [unitData, setUnitData] = useState<PaginatedData>(emptyData);
   const [documents, setDocuments] = useState<DocumentListResponse | null>(null);
   const [config, setConfig] = useState<ScheMatiQConfig | null>(null);
+  const [developerMode, setDeveloperMode] = useState(false);
   const [costEstimate, setCostEstimate] = useState<CostEstimate | null>(null);
   const [estimatingCost, setEstimatingCost] = useState(false);
   const [costDialogOpen, setCostDialogOpen] = useState(false);
@@ -901,14 +903,11 @@ function Workspace() {
     reextractionSnapshotRef.current = null;
   }, []);
 
+  // The banner and the pipeline stepper both stay visible until the unit is
+  // reviewed, so no extra transient toast is raised here.
   const onObservationUnitReady = useCallback(() => {
     setObsUnitReviewAlert(true);
-    toast({
-      title: 'Observation unit ready for review',
-      description: 'Review or confirm the discovered observation unit in the Monitor tab to continue schema discovery.',
-      duration: 6000,
-    });
-  }, [toast]);
+  }, []);
 
   useWorkspaceSocket({
     sessionId,
@@ -953,6 +952,14 @@ function Workspace() {
     return () => {
       document.body.removeAttribute('data-workspace-active');
     };
+  }, []);
+
+  // Fetch app-level developer mode so the table feedback widget can be hidden
+  // for developers (parity with the classic flow).
+  useEffect(() => {
+    configAPI.getConfig()
+      .then((cfg) => setDeveloperMode(Boolean(cfg?.developer_mode)))
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -2286,6 +2293,20 @@ function Workspace() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Table feedback widget (release mode only) — parity with the classic flow */}
+      {!developerMode && sessionId && (
+        <TableFeedbackWidget
+          sessionId={sessionId}
+          sessionStatus={session?.status || ''}
+          activeTab={activeSheet}
+          tableRowCount={data?.total_count || 0}
+          tableColumnCount={session?.columns?.length || 0}
+          // Sheet side, clear of the 52px bottombar, so it never lands on the
+          // chat composer in the bottom-right of the workspace.
+          anchorClassName="fixed bottom-20 left-6 z-50"
+        />
+      )}
     </div>
   );
 }
