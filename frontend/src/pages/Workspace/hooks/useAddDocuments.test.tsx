@@ -4,6 +4,14 @@ import { createRoot } from 'react-dom/client';
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 jest.mock(
+  '@/constants',
+  () => ({
+    DEFAULT_EXTRACTION_MODEL: 'gemini-3.5-flash-lite',
+  }),
+  { virtual: true },
+);
+
+jest.mock(
   '@/services/api',
   () => ({
     configAPI: { getConfig: jest.fn() },
@@ -207,6 +215,33 @@ describe('useAddDocuments LLM config resolution', () => {
 
     expect(getApiKeyForProvider).not.toHaveBeenCalled();
     expect(loadAPI.processDocuments).toHaveBeenCalledWith('sess-1', undefined);
+    unmount();
+  });
+
+  it('falls back to default Gemini model with BYOK key when imported project has no llm_configuration', async () => {
+    (configAPI.getConfig as jest.Mock).mockResolvedValue({ allow_llm_config: true });
+    (getApiKeyForProvider as jest.Mock).mockImplementation(async (provider: string) =>
+      provider === 'gemini' ? 'user-gemini-key' : 'wrong-openai-key',
+    );
+
+    const schema = {
+      query: 'q',
+      columns: [],
+    } as unknown as SchemaData;
+
+    const { getLatest, unmount } = renderHook(schema);
+    await act(async () => {
+      await getLatest().processAddDocuments();
+    });
+
+    expect(getApiKeyForProvider).toHaveBeenCalledWith('gemini');
+    expect(getApiKeyForProvider).not.toHaveBeenCalledWith('openai');
+    expect(loadAPI.processDocuments).toHaveBeenCalledWith('sess-1', {
+      provider: 'gemini',
+      model: 'gemini-3.5-flash-lite',
+      temperature: 0,
+      api_key: 'user-gemini-key',
+    });
     unmount();
   });
 });

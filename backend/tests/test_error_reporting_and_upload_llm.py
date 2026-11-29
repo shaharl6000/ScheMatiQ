@@ -64,7 +64,7 @@ def test_describe_llm_error_redacts_keys_in_non_provider_exceptions():
 
 
 def test_upload_processor_sanitizes_provider_error_before_persisting_and_broadcasting(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, caplog
 ):
     session_id = "sess-err-1"
     pending_dir = tmp_path / session_id / "pending_documents"
@@ -115,6 +115,11 @@ def test_upload_processor_sanitizes_provider_error_before_persisting_and_broadca
     broadcast_msg = ws_manager.broadcast_error.await_args.args[1]
     assert "AIzaSyAH" not in broadcast_msg
     assert "lvjo" not in broadcast_msg
+
+    # Server logs (including the extraction traceback) must also scrub the key
+    assert "AIzaSyAH" not in caplog.text
+    assert "lvjo" not in caplog.text
+    assert "[REDACTED_API_KEY]" in caplog.text
 
 
 def test_upload_processor_forwards_honor_user_llm_config_flag():

@@ -26,7 +26,7 @@ from app.services.column_stats import (
     count_unique_documents,
 )
 from app.services.data_utils import persist_session_data_file
-from app.services.pipeline.error_reporting import describe_llm_error
+from app.services.pipeline.error_reporting import describe_llm_error, format_redacted_traceback
 from app.services.pipeline.llm_factory import resolve_llm_for_session
 from app.core.config import DEFAULT_RETRIEVAL_K, PROGRESS_CHECK_INTERVAL, DEFAULT_DATA_DIR
 
@@ -262,7 +262,10 @@ class UploadDocumentProcessor(WebSocketBroadcasterMixin):
                     return result
                 except Exception as e:
                     _, log_detail = describe_llm_error(e)
-                    logger.error(f"EXTRACTION FAILED for session {session_id}: {log_detail}", exc_info=True)
+                    logger.error(
+                        f"EXTRACTION FAILED for session {session_id}: {log_detail}\n"
+                        f"{format_redacted_traceback()}"
+                    )
                     raise
             
             # Monitor progress while extraction runs

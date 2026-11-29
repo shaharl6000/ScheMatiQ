@@ -8,6 +8,7 @@ the server logs. :func:`describe_llm_error` splits those two concerns.
 """
 
 import re
+import traceback
 from typing import Tuple
 
 # Exception classes from these modules are treated as provider API errors.
@@ -41,6 +42,11 @@ def redact_secrets(text: str) -> str:
     for pattern, replacement in _SECRET_PATTERNS:
         result = pattern.sub(replacement, result)
     return result
+
+
+def format_redacted_traceback() -> str:
+    """Return the current exception traceback with API keys/tokens scrubbed."""
+    return redact_secrets(traceback.format_exc())
 
 
 def _looks_like_provider_error(exc: BaseException) -> bool:

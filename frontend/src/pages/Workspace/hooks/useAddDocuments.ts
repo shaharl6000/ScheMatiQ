@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
+import { DEFAULT_EXTRACTION_MODEL } from '@/constants';
 import { cloudAPI, configAPI, loadAPI } from '@/services/api';
 import type { DocumentUploadResult, SchemaData, VisualizationSession } from '@/types';
 import type { DocumentListResponse } from '@/types/unit';
@@ -137,21 +138,27 @@ export function useAddDocuments({
       let llmConfig: Record<string, unknown> | undefined;
       try {
         const cfg = await configAPI.getConfig().catch(() => null);
-        const backend = schema?.llm_configuration?.value_extraction_backend;
-        const provider = backend?.provider;
-        if (
-          cfg?.allow_llm_config &&
-          backend &&
-          (provider === 'openai' || provider === 'gemini' || provider === 'together')
-        ) {
-          const apiKey = await getApiKeyForProvider(provider);
-          if (apiKey) {
-            llmConfig = {
-              provider,
-              model: backend.model,
-              temperature: backend.temperature ?? 0,
-              api_key: apiKey,
-            };
+        if (cfg?.allow_llm_config) {
+          const backend = schema?.llm_configuration?.value_extraction_backend;
+          const configuredProvider = backend?.provider;
+          const provider =
+            configuredProvider === 'openai' ||
+            configuredProvider === 'gemini' ||
+            configuredProvider === 'together'
+              ? configuredProvider
+              : !backend
+                ? 'gemini'
+                : null;
+          if (provider) {
+            const apiKey = await getApiKeyForProvider(provider);
+            if (apiKey) {
+              llmConfig = {
+                provider,
+                model: backend?.model || DEFAULT_EXTRACTION_MODEL,
+                temperature: backend?.temperature ?? 0,
+                api_key: apiKey,
+              };
+            }
           }
         }
       } catch {
