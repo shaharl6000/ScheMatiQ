@@ -98,6 +98,7 @@ describe('StartHub dynamic sentence font scaling', () => {
     expect(heading).not.toBeNull();
     expect(textbox).not.toBeNull();
     expect(heading!.style.getPropertyValue('--starthub-font-scale')).toBe('1');
+    expect(heading!.getAttribute('data-stacked')).toBeNull();
 
     const longQuestion =
       'Do federal judges appointed by different Presidents (Trump vs. other Republican vs. Democratic) ' +
@@ -112,6 +113,7 @@ describe('StartHub dynamic sentence font scaling', () => {
     const scaledValue = Number(heading!.style.getPropertyValue('--starthub-font-scale'));
     expect(scaledValue).toBeCloseTo(getStartHubFontScale(longQuestion), 3);
     expect(scaledValue).toBeLessThan(0.4);
+    expect(heading!.getAttribute('data-stacked')).toBe('true');
 
     await act(async () => {
       textbox!.textContent = '';
@@ -119,5 +121,6 @@ describe('StartHub dynamic sentence font scaling', () => {
     });
 
     expect(heading!.style.getPropertyValue('--starthub-font-scale')).toBe('1');
+    expect(heading!.getAttribute('data-stacked')).toBeNull();
   });
 });

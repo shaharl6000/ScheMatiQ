@@ -501,6 +501,7 @@ export function StartHub({
 
   const questionState = questionFocused ? 'editing' : hasQuery ? 'filled' : 'empty';
   const sentenceFontScale = useMemo(() => getStartHubFontScale(query), [query]);
+  const isQuestionStacked = sentenceFontScale < 1;
   const sentenceStyle = useMemo(
     () => ({ '--starthub-font-scale': sentenceFontScale } as CSSProperties),
     [sentenceFontScale],
@@ -566,9 +567,15 @@ export function StartHub({
         {/* =================================================================
             THE LIVING SENTENCE (single-line on desktop, balanced wrap on small)
            ================================================================= */}
-        <h1 className="starthub-sentence" style={sentenceStyle}>
-          {/* Keep "Structure [ your documents ]" grouped so narrow screens wrap cleanly */}
-          <span className="starthub-docs-clause">
+        <h1
+          className="starthub-sentence"
+          data-stacked={isQuestionStacked ? 'true' : undefined}
+          style={sentenceStyle}
+        >
+          {/* Keep "Structure [ your documents ] around" grouped so stacked long questions always sit on their own line */}
+          <span className="starthub-lead-clause">
+            {/* Keep "Structure [ your documents ]" grouped so narrow screens wrap cleanly */}
+            <span className="starthub-docs-clause">
             <span>Structure </span>
 
             {/* Interactive Slot 1: Documents (clickable popover + live drop target) */}
@@ -755,6 +762,7 @@ export function StartHub({
           </span>
 
           <span> around </span>
+          </span>
 
           {/* Interactive Slot 2: Direct inline-editable question */}
           <span
@@ -771,7 +779,7 @@ export function StartHub({
             data-shimmer-delay={!hasDocuments ? '1' : undefined}
             data-nudging={questionNudge ? 'true' : undefined}
             data-nudge-delay={!hasDocuments ? '1' : undefined}
-            className="starthub-slot-pill cursor-text"
+            className="starthub-slot-pill starthub-question-slot cursor-text"
           >
             {hasQuery && !questionFocused ? (
               <Check className="starthub-slot-icon text-emerald-600 stroke-[2.5]" />
