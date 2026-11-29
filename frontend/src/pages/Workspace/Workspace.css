@@ -1682,6 +1682,8 @@
   ) !important;
   background-size: 200% 100% !important;
   animation: workspace-cell-shimmer 1.6s ease-in-out infinite;
+}
+
 /* Minimal top bar on the full-screen Start Hub home screen */
 .workspace-chrome[data-minimal="true"] {
   height: 46px;
@@ -1785,7 +1787,7 @@
 
 .starthub-sentence[data-stacked="true"] .starthub-question-slot {
   width: fit-content;
-  max-width: min(90vw, 720px);
+  max-width: min(90vw, 620px);
   font-size: max(1.0625rem, calc(clamp(1.5rem, 2.8vw, 2.4rem) * var(--starthub-font-scale, 1)));
   letter-spacing: calc(-0.01em - 0.02em * var(--starthub-font-scale, 1));
   transition:
