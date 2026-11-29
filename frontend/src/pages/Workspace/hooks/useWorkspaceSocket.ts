@@ -41,6 +41,9 @@ type UseWorkspaceSocketOptions = {
   onReextractionSettled?: (data: PaginatedData) => void;
   // The rewrite produced no data (failed): discard the snapshot with no diff.
   onReextractionDiscard?: () => void;
+  // Called when the backend pauses for observation unit review so the Workspace
+  // can surface a review prompt immediately instead of sitting silently on Data.
+  onObservationUnitReady?: () => void;
 };
 
 // Owns WebSocket connection lifecycle, message routing, and disconnected polling.
@@ -56,6 +59,7 @@ export function useWorkspaceSocket({
   onReextractionStart,
   onReextractionSettled,
   onReextractionDiscard,
+  onObservationUnitReady,
 }: UseWorkspaceSocketOptions) {
   const [wsConnected, setWsConnected] = useState(false);
   const wsConnectedRef = useRef(false);
@@ -336,6 +340,18 @@ export function useWorkspaceSocket({
         message.type === 'completed' ||
         message.type === 'reprocessing_completed'
       ) {
+        // An empty schema finishes "successfully" with an empty table. Say why,
+        // so the user knows to rephrase instead of waiting for rows.
+        if (
+          message.type === 'completed' &&
+          (message.data as { no_columns_discovered?: boolean } | undefined)?.no_columns_discovered
+        ) {
+          toast({
+            title: 'No columns found',
+            description: 'Schema discovery found no columns for this question, so no values were extracted. Try rephrasing the question.',
+            variant: 'destructive',
+          });
+        }
         void refresh({ silent: true });
         return;
       }
@@ -347,6 +363,12 @@ export function useWorkspaceSocket({
         message.type === 'reprocessing_progress'
       ) {
         void refreshSilent();
+        return;
+      }
+
+      if (message.type === 'observation_unit_ready') {
+        onObservationUnitReady?.();
+        void refresh({ silent: true });
         return;
       }
 
@@ -371,12 +393,14 @@ export function useWorkspaceSocket({
     };
   }, [
     markOperationStarted,
+    onObservationUnitReady,
     refresh,
     refreshSilent,
     sessionId,
     setActiveSheet,
     setReextraction,
     settleOperation,
+    toast,
   ]);
 
   return { wsConnected };

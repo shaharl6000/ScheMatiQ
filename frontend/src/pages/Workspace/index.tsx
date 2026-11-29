@@ -13,6 +13,7 @@ import {
   FileUp,
   FolderPlus,
   Keyboard,
+  Layers,
   Loader2,
   MoreVertical,
   PanelLeft,
@@ -49,6 +50,7 @@ import {
 import { Progress } from '@/components/ui/progress';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useToast } from '@/components/ui/use-toast';
+import { CostBreakdown } from '@/components/CostBreakdown/CostBreakdown';
 import StatsDashboard from '@/components/StatsDashboard/StatsDashboard';
 import ScheMatiQMonitor from '@/components/ScheMatiQMonitor/ScheMatiQMonitor';
 import DocumentViewer from '@/components/DocumentViewer/DocumentViewer';
@@ -103,6 +105,7 @@ import {
   dataRowFormatIds,
   diffPaginatedData,
   documentDisplayName,
+  formatCost,
   formatWorkspaceChromeStatus,
   isOffListValue,
   patchDataCell,
@@ -113,6 +116,7 @@ import {
 } from './helpers';
 import { NewProjectDialog } from './NewProjectDialog';
 import { PendingRerunBanner } from './PendingRerunBanner';
+import { PipelineStepper } from './PipelineStepper';
 import { CiteDialog } from './CiteDialog';
 import { CommandPalette, type CommandPaletteItem } from './CommandPalette';
 import { InlineSearchBar, type SearchMatch } from './InlineSearchBar';
@@ -120,6 +124,7 @@ import { KeyboardShortcutsDialog } from './KeyboardShortcutsDialog';
 import { ProjectDetailsDialog } from './ProjectDetailsDialog';
 import ReportIssueDialog from '@/components/ReportIssueDialog/ReportIssueDialog';
 import { SpreadsheetChrome } from './SpreadsheetChrome';
+import { StartHub } from './StartHub';
 import { useAddDocuments } from './hooks/useAddDocuments';
 import { useReextraction } from './hooks/useReextraction';
 import { useWorkspaceLayout } from './hooks/useWorkspaceLayout';
@@ -196,7 +201,7 @@ function Workspace() {
     sessionModeRef.current = next;
     setSessionMode(next);
   }, []);
-  const [projectDialogOpen, setProjectDialogOpen] = useState(!sessionId);
+  const [projectDialogOpen, setProjectDialogOpen] = useState(false);
   const [detailsDialogOpen, setDetailsDialogOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [citeOpen, setCiteOpen] = useState(false);
@@ -216,6 +221,9 @@ function Workspace() {
   const [inlineSearchMatches, setInlineSearchMatches] = useState<SearchMatch[]>([]);
   const [inlineSearchIndex, setInlineSearchIndex] = useState(0);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [estimatingCost, setEstimatingCost] = useState(false);
+  const [costDialogOpen, setCostDialogOpen] = useState(false);
+  const [obsUnitReviewAlert, setObsUnitReviewAlert] = useState(false);
   const [loading, setLoading] = useState(false);
   // Separate from `loading`: structure (status/schema) is ready and the grid
   // chrome is shown, but the heavy row payload is still streaming in. Lets the
@@ -831,6 +839,7 @@ function Workspace() {
     addDocsPending,
     handleAddDocsFilesChange,
     uploadAddDocuments,
+    addCloudDocuments,
     processAddDocuments,
   } = useAddDocuments({
     sessionId,
@@ -932,6 +941,12 @@ function Workspace() {
     reextractionSnapshotRef.current = null;
   }, []);
 
+  // The banner and the pipeline stepper both stay visible until the unit is
+  // reviewed, so no extra transient toast is raised here.
+  const onObservationUnitReady = useCallback(() => {
+    setObsUnitReviewAlert(true);
+  }, []);
+
   useWorkspaceSocket({
     sessionId,
     reextraction,
@@ -943,10 +958,19 @@ function Workspace() {
     onReextractionStart,
     onReextractionSettled,
     onReextractionDiscard,
+    onObservationUnitReady,
   });
 
   useEffect(() => {
-    setProjectDialogOpen(!sessionId);
+    if (status?.status === 'observation_unit_review') {
+      setObsUnitReviewAlert(true);
+    } else if (status?.status && status.status !== 'observation_unit_review') {
+      setObsUnitReviewAlert(false);
+    }
+  }, [status?.status]);
+
+  useEffect(() => {
+    setProjectDialogOpen(false);
     updateSessionMode(requestedMode);
   }, [requestedMode, sessionId, updateSessionMode]);
 
@@ -1000,6 +1024,9 @@ function Workspace() {
     setInlineSearchIndex(0);
     setColumnInspector({ open: false, mode: 'edit', columnName: null });
     healthJumpCursorRef.current = {};
+    setCostDialogOpen(false);
+    setEstimatingCost(false);
+    setObsUnitReviewAlert(false);
     setDataView('by_document');
     setUnitData(emptyData);
     setSheetSelection(null);
@@ -1154,7 +1181,7 @@ function Workspace() {
   }, [refresh, requestedMode, sessionId]);
 
   const estimateCurrentCost = useCallback(async () => {
-    if (!sessionId) return;
+    if (!sessionId || estimatingCost) return;
     if (sessionMode === 'load') {
       toast({
         title: 'No pending extraction cost',
@@ -1162,9 +1189,41 @@ function Workspace() {
       });
       return;
     }
-    const estimate = await schematiqAPI.estimateCost(sessionId);
-    setCostEstimate(estimate);
-  }, [sessionId, sessionMode, toast]);
+    setEstimatingCost(true);
+    try {
+      const estimate = await schematiqAPI.estimateCost(sessionId);
+      setCostEstimate(estimate);
+      setCostDialogOpen(true);
+    } catch (err: any) {
+      toast({
+        title: 'Could not estimate cost',
+        description: err?.response?.data?.detail || err?.message || 'Cost estimate request failed.',
+        variant: 'destructive',
+      });
+    } finally {
+      setEstimatingCost(false);
+    }
+  }, [estimatingCost, sessionId, sessionMode, toast]);
+
+  const handleStopPipeline = useCallback(async () => {
+    if (!sessionId) return;
+    try {
+      await schematiqAPI.stop(sessionId);
+      toast({ title: 'Stopping pipeline', description: 'Saving partial progress and stopping.' });
+      await refresh({ silent: true });
+    } catch (err: any) {
+      toast({
+        title: 'Could not stop pipeline',
+        description: err?.response?.data?.detail || err?.message || 'Stop request failed.',
+        variant: 'destructive',
+      });
+    }
+  }, [refresh, sessionId, toast]);
+
+  const extractingColumns = useMemo<Set<string> | undefined>(() => {
+    if (!reextraction?.columns?.length) return undefined;
+    return new Set(reextraction.columns);
+  }, [reextraction?.columns]);
 
   useEffect(() => {
     let next: CellFormatMap = {};
@@ -1548,24 +1607,27 @@ function Workspace() {
       }),
     [sessionId, loading, sessionMissing, status, sessionMode, data.total_count, schema],
   );
+  const isHomeScreen = !sessionId && !sessionMissing;
   // Below the stacked breakpoint the panes sit one above the other and the
   // divider is display:none, so a chat width measured in pixels no longer says
   // anything about whether a pane is collapsed. Left live, the default 380px
   // chat satisfied `chatWidth >= innerWidth - 80` on any viewport under 460px,
   // which hid the sheet and -- with the divider removed from the grid flow --
   // dropped the chat into the 8px divider track, rendering an empty workspace.
-  const isSheetHidden = !isStacked && chatWidth >= viewportWidth - 80;
-  const isChatHidden = isChatCollapsed || (!isStacked && chatWidth <= 24);
+  const isSheetHidden = !isHomeScreen && !isStacked && chatWidth >= viewportWidth - 80;
+  const isChatHidden = isHomeScreen || isChatCollapsed || (!isStacked && chatWidth <= 24);
   // Undefined while stacked so the inline style does not outrank the
   // `max-width: 900px` rule in Workspace.css, which is what silently defeated
   // the responsive layout before.
-  const bodyGridColumns = isStacked
-    ? undefined
-    : isSheetHidden
-      ? '0px 8px minmax(0, 1fr)'
-      : isChatHidden
-        ? 'minmax(0, 1fr) 8px 0px'
-        : `minmax(0, 1fr) 8px ${chatWidth}px`;
+  const bodyGridColumns = isHomeScreen
+    ? 'minmax(0, 1fr)'
+    : isStacked
+      ? undefined
+      : isSheetHidden
+        ? '0px 8px minmax(0, 1fr)'
+        : isChatHidden
+          ? 'minmax(0, 1fr) 8px 0px'
+          : `minmax(0, 1fr) 8px ${chatWidth}px`;
   // The stacked layout's bottom row is otherwise a fixed 340px from
   // Workspace.css. Only override it (same axis the media query controls) to
   // collapse the row when chat is explicitly closed -- there's no drag
@@ -1576,7 +1638,7 @@ function Workspace() {
   // crosses the breakpoint, where reading it would collapse the row for a
   // frame with nothing to bring it back (no CSS fallback exists on this axis).
   const bodyGridRows = isStacked
-    ? (isChatCollapsed ? 'minmax(0, 1fr) 0px' : 'minmax(0, 1fr) 340px')
+    ? (isHomeScreen || isChatCollapsed ? 'minmax(0, 1fr) 0px' : 'minmax(0, 1fr) 340px')
     : undefined;
   // Reopening has to cover both ways chat gets hidden: an explicit close
   // (isChatCollapsed) and dragging the divider shut in split view, which
@@ -1829,6 +1891,7 @@ function Workspace() {
         flatSortMode={flatSortMode}
         verifiedCells={verifiedCells}
         onInspectColumn={handleOpenColumnInspector}
+        extractingColumns={extractingColumns}
         layoutRevision={gridLayoutRevision}
         dataView={dataView}
       />
@@ -2111,6 +2174,10 @@ function Workspace() {
         displayOptions={selectedDisplayOptions}
         onNewProject={openNewProjectDialog}
         onImportProject={openImportPicker}
+        onOpenSession={(id, mode) => {
+          const suffix = mode === 'load' ? '?mode=load' : '';
+          navigate(`/workspace/${id}${suffix}`, { replace: true });
+        }}
         onOpenClassic={() => {
           if (sessionId) navigate(`/visualize/${sessionId}?mode=${sessionMode}`);
         }}
@@ -2140,7 +2207,41 @@ function Workspace() {
         compactRows={compactRows}
         canUndo={historyCounts.undo > 0}
         canRedo={historyCounts.redo > 0}
+        estimatingCost={estimatingCost}
+        minimalChrome={isHomeScreen}
       />
+
+      {sessionId && (
+        <PipelineStepper
+          status={status}
+          reextraction={reextraction}
+          stoppingReextraction={stoppingReextraction}
+          onStopReextraction={stopReextraction}
+          onStopPipeline={canRunPipeline ? () => void handleStopPipeline() : undefined}
+          onOpenMonitor={() => setActiveSheet('monitor')}
+        />
+      )}
+
+      {obsUnitReviewAlert && sessionId && activeSheet !== 'monitor' && (
+        <div className="workspace-followup-banner workspace-obs-review-banner" role="status">
+          <div className="workspace-followup-banner-copy">
+            <strong>Observation unit ready for review</strong>
+            <span>
+              The pipeline paused so you can confirm or edit the discovered observation unit before schema discovery continues.
+            </span>
+          </div>
+          <div className="workspace-followup-banner-actions">
+            <button
+              className="workspace-followup-action workspace-followup-action-primary"
+              type="button"
+              onClick={() => setActiveSheet('monitor')}
+            >
+              <Layers className="h-3.5 w-3.5" />
+              Review &amp; Continue
+            </button>
+          </div>
+        </div>
+      )}
 
       {pendingRerunKind && (
         <PendingRerunBanner
@@ -2168,6 +2269,14 @@ function Workspace() {
         style={{ gridTemplateColumns: bodyGridColumns, gridTemplateRows: bodyGridRows }}
       >
         <section className="workspace-sheet-pane" data-hidden={isSheetHidden}>
+          {isHomeScreen ? (
+            <StartHub
+              // No refresh() here: sessionId is still undefined in this render,
+              // so it would no-op. The navigate to /workspace/:id loads the project.
+              onCreated={() => setActiveSheet('data')}
+            />
+          ) : (
+          <>
           {activeSheet === 'data' && (
             <div className="workspace-data-toolbar">
               <ViewModeToggle
@@ -2320,6 +2429,7 @@ function Workspace() {
                     uploadedFiles={addDocsFiles}
                     loading={addDocsUploading}
                     onUpload={uploadAddDocuments}
+                    onCloudDocumentsAdd={addCloudDocuments}
                     canUpload={Boolean(sessionId) && !addDocsProcessing}
                     uploadResult={addDocsResult}
                     sessionId={sessionId}
@@ -2418,47 +2528,54 @@ function Workspace() {
               />
             </div>
           )}
+          </>
+          )}
         </section>
 
-        <div
-          className="workspace-resizer"
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize sheet and chat panes"
-          onPointerDown={startDividerDrag}
-          data-dragging={isDraggingDivider}
-        />
+        {!isHomeScreen && (
+          <>
+            <div
+              className="workspace-resizer"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize sheet and chat panes"
+              onPointerDown={startDividerDrag}
+              data-dragging={isDraggingDivider}
+            />
 
-        <div className="workspace-chat-pane" data-hidden={isChatHidden} data-manual-close={isChatCollapsed}>
-          <ChatPanel
-            key={sessionId ?? 'no-session'}
-            sessionId={sessionId}
-            sessionMode={sessionMode}
-            status={status}
-            schema={schema}
-            data={data}
-            onRefresh={refreshSilent}
-            onEditFollowUp={notifyEditFollowUp}
-            onRegisterCancelPending={(cancel) => {
-              cancelChatPendingRef.current = cancel;
-            }}
-            onClose={closeChat}
-          />
-        </div>
+            <div className="workspace-chat-pane" data-hidden={isChatHidden} data-manual-close={isChatCollapsed}>
+              <ChatPanel
+                key={sessionId ?? 'no-session'}
+                sessionId={sessionId}
+                sessionMode={sessionMode}
+                status={status}
+                schema={schema}
+                data={data}
+                onRefresh={refreshSilent}
+                onEditFollowUp={notifyEditFollowUp}
+                onRegisterCancelPending={(cancel) => {
+                  cancelChatPendingRef.current = cancel;
+                }}
+                onClose={closeChat}
+              />
+            </div>
 
-        {isChatHidden && (
-          <button
-            type="button"
-            className="workspace-chat-reopen"
-            onClick={openChat}
-            title="Open chat"
-            aria-label="Open chat"
-          >
-            <Bot className="h-4 w-4" />
-          </button>
+            {isChatHidden && (
+              <button
+                type="button"
+                className="workspace-chat-reopen"
+                onClick={openChat}
+                title="Open chat"
+                aria-label="Open chat"
+              >
+                <Bot className="h-4 w-4" />
+              </button>
+            )}
+          </>
         )}
       </div>
 
+      {!isHomeScreen && (
       <div className="workspace-bottombar">
         <div className="workspace-bottombar-tabs">
           {SHEETS.map((sheet, index, sheets) => (
@@ -2561,18 +2678,19 @@ function Workspace() {
             </div>
           </DropdownMenuContent>
         </DropdownMenu>
-
-        <input
-          ref={importInputRef}
-          type="file"
-          className="hidden"
-          accept=".json,.jsonl,.csv,.zip,.schematiq.json,application/json,text/csv,application/zip"
-          onChange={(event) => {
-            const file = event.target.files?.[0];
-            if (file) importExistingProject(file);
-          }}
-        />
       </div>
+      )}
+
+      <input
+        ref={importInputRef}
+        type="file"
+        className="hidden"
+        accept=".json,.jsonl,.csv,.zip,.schematiq.json,application/json,text/csv,application/zip"
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          if (file) importExistingProject(file);
+        }}
+      />
 
       <NewProjectDialog
         open={projectDialogOpen}
@@ -2644,6 +2762,23 @@ function Workspace() {
         sessionMode={sessionMode}
         activeSheet={activeSheet}
       />
+
+      <Dialog open={costDialogOpen} onOpenChange={setCostDialogOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Estimated Project Cost</DialogTitle>
+            <DialogDescription>
+              {costEstimate ? formatCost(costEstimate) : 'Cost estimate breakdown for this session.'}
+            </DialogDescription>
+          </DialogHeader>
+          {costEstimate && <CostBreakdown estimate={costEstimate} />}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setCostDialogOpen(false)}>
+              Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog
         open={Boolean(reextractConfirm)}

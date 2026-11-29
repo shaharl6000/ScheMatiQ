@@ -190,6 +190,7 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
   flatSortMode,
   verifiedCells,
   onInspectColumn,
+  extractingColumns,
   layoutRevision,
   dataView,
 }: {
@@ -297,6 +298,8 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
   verifiedCells?: Set<string>;
   // Opens the slide-over Column Inspector drawer for the given schema column.
   onInspectColumn?: (columnName: string) => void;
+  // Column canonical names currently being extracted/filled (shows shimmer).
+  extractingColumns?: Set<string>;
   layoutRevision: string;
   // Current Data-sheet grouping. Drives the visual cell-merge of the leftmost
   // grouping column: 'by_unit' merges unit_name, 'by_document' merges the
@@ -1392,6 +1395,9 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
       }
     }
     if (classes.length > 0) props.className = classes.join(' ');
+    if (activeSheet === 'data' && column && extractingColumns?.has(column.key) && !(dataRows[row]?.[column.key]?.trim())) {
+      props.className = [props.className, 'cell-extracting'].filter(Boolean).join(' ');
+    }
     return props;
   }, [
     activeSheet,
@@ -1401,7 +1407,9 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
     dataHumanEdited,
     dataOffList,
     dataRowIds,
+    dataRows,
     dataUngrounded,
+    extractingColumns,
     formatKeyAt,
     schemaColumns,
     semanticGrid,
@@ -1462,7 +1470,7 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
     try {
       hot.render();
     } catch { /* instance may be mid-teardown */ }
-  }, [hotTableRef, verifiedCells]);
+  }, [extractingColumns, hotTableRef, verifiedCells]);
 
   // Recompute row heights in place when the compact-rows toggle flips.
   //
