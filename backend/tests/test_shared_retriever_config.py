@@ -603,7 +603,7 @@ async def test_all_backend_extraction_services_skip_get_shared_retriever_when_di
         lambda **kw: (udp_calls.append(kw.get("retriever")), Path(kw["output_path"]).write_text("", encoding="utf-8"), {})[2],
     )
     up = udp_mod.UploadDocumentProcessor(ws, sm)
-    monkeypatch.setattr(up, "_get_llm_for_session", lambda _sid, _s=None: MagicMock())
+    monkeypatch.setattr(up, "_get_llm_for_session", lambda _sid, _s=None, **_kw: MagicMock())
     await up.process_documents(sid)
     assert udp_calls == [None]
 
@@ -830,7 +830,7 @@ async def test_extraction_services_pass_session_retriever_config_when_enabled(
         )[2],
     )
     up = udp_mod.UploadDocumentProcessor(ws, sm)
-    monkeypatch.setattr(up, "_get_llm_for_session", lambda _sid, _s=None: MagicMock())
+    monkeypatch.setattr(up, "_get_llm_for_session", lambda _sid, _s=None, **_kw: MagicMock())
     await up.process_documents(sid_udp)
 
     assert captured_configs == [udp_retriever_cfg]

@@ -599,7 +599,7 @@ async def _collect_all_scenarios(
     session_manager.create_session(sess6)
     upload_proc = UploadDocumentProcessor(ws_manager, session_manager)
     llm6 = FakeExtractionLLM()
-    monkeypatch.setattr(upload_proc, "_get_llm_for_session", lambda _sid, _s=None: llm6)
+    monkeypatch.setattr(upload_proc, "_get_llm_for_session", lambda _sid, _s=None, **_kw: llm6)
     monkeypatch.setattr(
         "app.services.upload_document_processor.PROGRESS_CHECK_INTERVAL", 0.01
     )

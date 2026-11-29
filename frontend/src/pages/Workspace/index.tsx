@@ -844,6 +844,7 @@ function Workspace() {
     sessionId,
     documents,
     session,
+    schema,
     refresh,
     setActiveSheet,
     toast,
