@@ -20,6 +20,7 @@ from app.services.session_manager import SessionManager
 from app.services.websocket_mixin import WebSocketBroadcasterMixin
 from app.services import schematiq_thread_pool, concurrency_limiter
 from app.core.config import DEFAULT_DATA_DIR
+from app.services.pipeline.error_reporting import describe_llm_error
 from app.services.pipeline.llm_factory import resolve_llm_for_session
 
 logger = logging.getLogger(__name__)
@@ -215,12 +216,14 @@ class SchemaManager(WebSocketBroadcasterMixin):
                 output_file.unlink(missing_ok=True)
 
         except Exception as e:
+            user_message, log_detail = describe_llm_error(e)
+            logger.error(f"Reprocessing failed for session {session_id}: {log_detail}")
             self.reprocessing_status[session_id] = {
                 "is_running": False,
                 "progress": 0.0,
-                "error": str(e)
+                "error": user_message,
             }
-            await self.broadcast_error(session_id, f"Reprocessing failed: {str(e)}")
+            await self.broadcast_error(session_id, f"Reprocessing failed: {user_message}")
             raise
         finally:
             self.clear_stop_flag(session_id)
@@ -522,12 +525,14 @@ class SchemaManager(WebSocketBroadcasterMixin):
             comprehensive_schema_file.unlink(missing_ok=True)
             
         except Exception as e:
+            user_message, log_detail = describe_llm_error(e)
+            logger.error(f"Schema-aware reprocessing failed for session {session_id}: {log_detail}")
             self.reprocessing_status[session_id] = {
                 "is_running": False,
                 "progress": 0.0,
-                "error": str(e)
+                "error": user_message,
             }
-            await self.broadcast_error(session_id, f"Schema-aware document reprocessing failed: {str(e)}")
+            await self.broadcast_error(session_id, f"Schema-aware document reprocessing failed: {user_message}")
             raise
         finally:
             await concurrency_limiter.release(session_id)
@@ -664,7 +669,9 @@ class SchemaManager(WebSocketBroadcasterMixin):
             )
                 
         except Exception as e:
-            await self.broadcast_error(session_id, f"Enhanced reprocessing failed for '{column_name}': {str(e)}")
+            user_message, log_detail = describe_llm_error(e)
+            logger.error(f"Enhanced reprocessing failed for '{column_name}' in session {session_id}: {log_detail}")
+            await self.broadcast_error(session_id, f"Enhanced reprocessing failed for '{column_name}': {user_message}")
             raise
     
     async def get_reprocessing_status(self, session_id: str) -> Dict[str, Any]:
