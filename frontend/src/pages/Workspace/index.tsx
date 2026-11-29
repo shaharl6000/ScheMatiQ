@@ -7,6 +7,7 @@ import {
   Check,
   ChevronDown,
   FileUp,
+  Layers,
   Loader2,
   MoreVertical,
   PanelLeft,
@@ -36,6 +37,7 @@ import {
 import { Progress } from '@/components/ui/progress';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useToast } from '@/components/ui/use-toast';
+import { CostBreakdown } from '@/components/CostBreakdown/CostBreakdown';
 import StatsDashboard from '@/components/StatsDashboard/StatsDashboard';
 import ScheMatiQMonitor from '@/components/ScheMatiQMonitor/ScheMatiQMonitor';
 import DocumentViewer from '@/components/DocumentViewer/DocumentViewer';
@@ -86,6 +88,7 @@ import {
   dataEquals,
   diffPaginatedData,
   documentDisplayName,
+  formatCost,
   formatWorkspaceChromeStatus,
   patchDataCell,
   schemaFromLoadSession,
@@ -95,6 +98,7 @@ import {
 } from './helpers';
 import { NewProjectDialog } from './NewProjectDialog';
 import { PendingRerunBanner } from './PendingRerunBanner';
+import { PipelineStepper } from './PipelineStepper';
 import { CiteDialog } from './CiteDialog';
 import { KeyboardShortcutsDialog } from './KeyboardShortcutsDialog';
 import { ProjectDetailsDialog } from './ProjectDetailsDialog';
@@ -191,6 +195,9 @@ function Workspace() {
   const [config, setConfig] = useState<ScheMatiQConfig | null>(null);
   const [developerMode, setDeveloperMode] = useState(false);
   const [costEstimate, setCostEstimate] = useState<CostEstimate | null>(null);
+  const [estimatingCost, setEstimatingCost] = useState(false);
+  const [costDialogOpen, setCostDialogOpen] = useState(false);
+  const [obsUnitReviewAlert, setObsUnitReviewAlert] = useState(false);
   const [loading, setLoading] = useState(false);
   // Separate from `loading`: structure (status/schema) is ready and the grid
   // chrome is shown, but the heavy row payload is still streaming in. Lets the
@@ -794,6 +801,7 @@ function Workspace() {
     addDocsPending,
     handleAddDocsFilesChange,
     uploadAddDocuments,
+    addCloudDocuments,
     processAddDocuments,
   } = useAddDocuments({
     sessionId,
@@ -895,6 +903,12 @@ function Workspace() {
     reextractionSnapshotRef.current = null;
   }, []);
 
+  // The banner and the pipeline stepper both stay visible until the unit is
+  // reviewed, so no extra transient toast is raised here.
+  const onObservationUnitReady = useCallback(() => {
+    setObsUnitReviewAlert(true);
+  }, []);
+
   useWorkspaceSocket({
     sessionId,
     reextraction,
@@ -906,7 +920,16 @@ function Workspace() {
     onReextractionStart,
     onReextractionSettled,
     onReextractionDiscard,
+    onObservationUnitReady,
   });
+
+  useEffect(() => {
+    if (status?.status === 'observation_unit_review') {
+      setObsUnitReviewAlert(true);
+    } else if (status?.status && status.status !== 'observation_unit_review') {
+      setObsUnitReviewAlert(false);
+    }
+  }, [status?.status]);
 
   useEffect(() => {
     setProjectDialogOpen(false);
@@ -956,6 +979,9 @@ function Workspace() {
     setDocuments(null);
     setConfig(null);
     setCostEstimate(null);
+    setCostDialogOpen(false);
+    setEstimatingCost(false);
+    setObsUnitReviewAlert(false);
     setDataView('by_document');
     setUnitData(emptyData);
     setSheetSelection(null);
@@ -1110,7 +1136,7 @@ function Workspace() {
   }, [refresh, requestedMode, sessionId]);
 
   const estimateCurrentCost = useCallback(async () => {
-    if (!sessionId) return;
+    if (!sessionId || estimatingCost) return;
     if (sessionMode === 'load') {
       toast({
         title: 'No pending extraction cost',
@@ -1118,9 +1144,41 @@ function Workspace() {
       });
       return;
     }
-    const estimate = await schematiqAPI.estimateCost(sessionId);
-    setCostEstimate(estimate);
-  }, [sessionId, sessionMode, toast]);
+    setEstimatingCost(true);
+    try {
+      const estimate = await schematiqAPI.estimateCost(sessionId);
+      setCostEstimate(estimate);
+      setCostDialogOpen(true);
+    } catch (err: any) {
+      toast({
+        title: 'Could not estimate cost',
+        description: err?.response?.data?.detail || err?.message || 'Cost estimate request failed.',
+        variant: 'destructive',
+      });
+    } finally {
+      setEstimatingCost(false);
+    }
+  }, [estimatingCost, sessionId, sessionMode, toast]);
+
+  const handleStopPipeline = useCallback(async () => {
+    if (!sessionId) return;
+    try {
+      await schematiqAPI.stop(sessionId);
+      toast({ title: 'Stopping pipeline', description: 'Saving partial progress and stopping.' });
+      await refresh({ silent: true });
+    } catch (err: any) {
+      toast({
+        title: 'Could not stop pipeline',
+        description: err?.response?.data?.detail || err?.message || 'Stop request failed.',
+        variant: 'destructive',
+      });
+    }
+  }, [refresh, sessionId, toast]);
+
+  const extractingColumns = useMemo<Set<string> | undefined>(() => {
+    if (!reextraction?.columns?.length) return undefined;
+    return new Set(reextraction.columns);
+  }, [reextraction?.columns]);
 
   useEffect(() => {
     let next: CellFormatMap = {};
@@ -1625,6 +1683,7 @@ function Workspace() {
         onImportProject={openImportPicker}
         sessionMissing={sessionMissing}
         compactRows={compactRows}
+        extractingColumns={extractingColumns}
         layoutRevision={gridLayoutRevision}
         dataView={dataView}
       />
@@ -1695,8 +1754,41 @@ function Workspace() {
         onReportIssue={() => setReportOpen(true)}
         onCite={() => setCiteOpen(true)}
         rerunDisabled={!sessionId || !pendingRerunKind || rerunStarting}
+        estimatingCost={estimatingCost}
         minimalChrome={isHomeScreen}
       />
+
+      {sessionId && (
+        <PipelineStepper
+          status={status}
+          reextraction={reextraction}
+          stoppingReextraction={stoppingReextraction}
+          onStopReextraction={stopReextraction}
+          onStopPipeline={canRunPipeline ? () => void handleStopPipeline() : undefined}
+          onOpenMonitor={() => setActiveSheet('monitor')}
+        />
+      )}
+
+      {obsUnitReviewAlert && sessionId && activeSheet !== 'monitor' && (
+        <div className="workspace-followup-banner workspace-obs-review-banner" role="status">
+          <div className="workspace-followup-banner-copy">
+            <strong>Observation unit ready for review</strong>
+            <span>
+              The pipeline paused so you can confirm or edit the discovered observation unit before schema discovery continues.
+            </span>
+          </div>
+          <div className="workspace-followup-banner-actions">
+            <button
+              className="workspace-followup-action workspace-followup-action-primary"
+              type="button"
+              onClick={() => setActiveSheet('monitor')}
+            >
+              <Layers className="h-3.5 w-3.5" />
+              Review &amp; Continue
+            </button>
+          </div>
+        </div>
+      )}
 
       {pendingRerunKind && (
         <PendingRerunBanner
@@ -1827,6 +1919,7 @@ function Workspace() {
                     uploadedFiles={addDocsFiles}
                     loading={addDocsUploading}
                     onUpload={uploadAddDocuments}
+                    onCloudDocumentsAdd={addCloudDocuments}
                     canUpload={Boolean(sessionId) && !addDocsProcessing}
                     uploadResult={addDocsResult}
                     sessionId={sessionId}
@@ -2121,6 +2214,23 @@ function Workspace() {
         sessionMode={sessionMode}
         activeSheet={activeSheet}
       />
+
+      <Dialog open={costDialogOpen} onOpenChange={setCostDialogOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Estimated Project Cost</DialogTitle>
+            <DialogDescription>
+              {costEstimate ? formatCost(costEstimate) : 'Cost estimate breakdown for this session.'}
+            </DialogDescription>
+          </DialogHeader>
+          {costEstimate && <CostBreakdown estimate={costEstimate} />}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setCostDialogOpen(false)}>
+              Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog
         open={Boolean(reextractConfirm)}
