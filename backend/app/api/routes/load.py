@@ -1178,8 +1178,14 @@ async def process_documents(session_id: str, background_tasks: BackgroundTasks, 
         # Reserve a concurrency slot
         await concurrency_limiter.acquire(session_id, "upload_extraction")
 
-        # Start processing in background
-        background_tasks.add_task(upload_processor.process_documents, session_id)
+        # Start processing in background. Only honor user_llm_config.json when
+        # this request explicitly provided an llm_config, so a request with none
+        # does not inherit a stale override left behind by an earlier run.
+        background_tasks.add_task(
+            upload_processor.process_documents,
+            session_id,
+            honor_user_llm_config=bool(user_llm_config),
+        )
 
         logger.debug(f"Document processing started in background for session: {session_id}")
 

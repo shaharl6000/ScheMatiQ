@@ -26,6 +26,7 @@ from app.services.column_stats import (
     count_unique_documents,
 )
 from app.services.data_utils import persist_session_data_file
+from app.services.pipeline.error_reporting import describe_llm_error
 from app.services.pipeline.llm_factory import resolve_llm_for_session
 from app.core.config import DEFAULT_RETRIEVAL_K, PROGRESS_CHECK_INTERVAL, DEFAULT_DATA_DIR
 
@@ -147,7 +148,7 @@ class UploadDocumentProcessor(WebSocketBroadcasterMixin):
 
         return on_value_extracted, on_document_started
     
-    async def process_documents(self, session_id: str):
+    async def process_documents(self, session_id: str, *, honor_user_llm_config: bool = True):
         """Process uploaded documents using ScheMatiQ pipeline."""
         set_session_context(session_id)
 
@@ -193,7 +194,11 @@ class UploadDocumentProcessor(WebSocketBroadcasterMixin):
             # Build LLM and retriever
             await self.broadcast_progress(session_id, "Setting up AI models", 0.2, "processing_documents")
 
-            llm = self._get_llm_for_session(session_id, current_schema)
+            llm = self._get_llm_for_session(
+                session_id,
+                current_schema,
+                honor_user_llm_config=honor_user_llm_config,
+            )
             logger.debug("LLM interface created successfully")
             
             if DISABLE_RETRIEVER:
@@ -256,7 +261,8 @@ class UploadDocumentProcessor(WebSocketBroadcasterMixin):
                     logger.info(f"EXTRACTION COMPLETED for session {session_id}")
                     return result
                 except Exception as e:
-                    logger.error(f"EXTRACTION FAILED for session {session_id}: {type(e).__name__}: {e}", exc_info=True)
+                    _, log_detail = describe_llm_error(e)
+                    logger.error(f"EXTRACTION FAILED for session {session_id}: {log_detail}", exc_info=True)
                     raise
             
             # Monitor progress while extraction runs
@@ -438,15 +444,16 @@ class UploadDocumentProcessor(WebSocketBroadcasterMixin):
                 await self._uniprot_enrichment_service.enrich_session(session_id)
 
         except Exception as e:
-            # Update session with error
+            user_message, log_detail = describe_llm_error(e)
+            # Update session with sanitized error (never persist or broadcast raw SDK errors / API keys)
             session = self.session_manager.get_session(session_id)
             if session:
                 session.status = SessionStatus.ERROR
-                session.error_message = f"Document processing failed: {str(e)}"
+                session.error_message = f"Document processing failed: {user_message}"
                 self.session_manager.update_session(session)
 
-            await self.broadcast_error(session_id, str(e))
-            logger.error(f"Document processing failed for session {session_id}: {e}")
+            await self.broadcast_error(session_id, user_message)
+            logger.error(f"Document processing failed for session {session_id}: {log_detail}")
             raise
         
         finally:
@@ -1124,11 +1131,18 @@ class UploadDocumentProcessor(WebSocketBroadcasterMixin):
         
         return preview
     
-    def _get_llm_for_session(self, session_id: str, extracted_schema: Optional[Dict[str, Any]] = None):
+    def _get_llm_for_session(
+        self,
+        session_id: str,
+        extracted_schema: Optional[Dict[str, Any]] = None,
+        *,
+        honor_user_llm_config: bool = True,
+    ):
         """Resolve and build value-extraction LLM for the given session."""
         return resolve_llm_for_session(
             session_id,
             session_manager=self.session_manager,
+            honor_user_llm_config=honor_user_llm_config,
             extracted_schema=extracted_schema,
         )
 

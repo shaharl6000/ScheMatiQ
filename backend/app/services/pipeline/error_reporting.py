@@ -7,6 +7,7 @@ detail we actually need for debugging (status, code, field violations) belongs i
 the server logs. :func:`describe_llm_error` splits those two concerns.
 """
 
+import re
 from typing import Tuple
 
 # Exception classes from these modules are treated as provider API errors.
@@ -17,6 +18,29 @@ _PROVIDER_MODULE_HINTS = (
     "openai",
     "together",
 )
+
+# Patterns that match full or provider-masked API keys / bearer tokens so they
+# are never surfaced in UI error messages, persisted session records, or logs.
+_SECRET_PATTERNS = (
+    # Google / Gemini API keys (raw or masked, e.g. AIzaSyAH***lvjo)
+    (re.compile(r"AIza[0-9A-Za-z_*.-]{8,}"), "[REDACTED_API_KEY]"),
+    # OpenAI / Together-style sk-... keys (including sk-proj-... and masked forms)
+    (re.compile(r"\bsk-[0-9A-Za-z_*.-]{8,}"), "[REDACTED_API_KEY]"),
+    # Query-string or key=value API key leaks (e.g. ?key=... or api_key=...)
+    (re.compile(r"(?i)\b(api_key|key)=([^\s&'\"}\]]{8,})"), r"\1=[REDACTED]"),
+    # Authorization Bearer tokens
+    (re.compile(r"(?i)\b(Bearer\s+)[0-9A-Za-z._*+-]{8,}"), r"\1[REDACTED]"),
+)
+
+
+def redact_secrets(text: str) -> str:
+    """Scrub API keys and bearer tokens (full or provider-masked) from text."""
+    if not text:
+        return text
+    result = text
+    for pattern, replacement in _SECRET_PATTERNS:
+        result = pattern.sub(replacement, result)
+    return result
 
 
 def _looks_like_provider_error(exc: BaseException) -> bool:
@@ -39,11 +63,15 @@ def describe_llm_error(exc: BaseException) -> Tuple[str, str]:
     server logs only (status, code, and the provider's raw ``details`` payload,
     which carries any field-level violations) and is never shown to users.
 
-    Non-provider exceptions fall through to ``str(exc)`` so existing behavior and
-    any already-friendly ``RuntimeError`` messages are preserved unchanged.
+    API keys and bearer tokens (full or provider-masked) are scrubbed from both
+    ``user_message`` and ``log_detail`` as defense in depth.
+
+    Non-provider exceptions fall through to ``redact_secrets(str(exc))`` so
+    existing behavior and any already-friendly ``RuntimeError`` messages are
+    preserved unchanged.
     """
     fields = {}
-    for attr in ("code", "status", "message", "details"):
+    for attr in ("code", "status", "status_code", "message", "details"):
         value = getattr(exc, attr, None)
         if value is not None:
             fields[attr] = value
@@ -51,29 +79,37 @@ def describe_llm_error(exc: BaseException) -> Tuple[str, str]:
     log_detail = f"{type(exc).__name__}: {exc!r}"
     if fields:
         log_detail = f"{log_detail} | {fields}"
+    log_detail = redact_secrets(log_detail)
 
     if not _looks_like_provider_error(exc):
-        return str(exc), log_detail
+        return redact_secrets(str(exc)), log_detail
 
     text = str(exc).upper()
     status = str(fields.get("status") or "").upper()
     code = fields.get("code")
+    status_code = fields.get("status_code")
 
     def _mentions(token: str) -> bool:
         return token in status or token in text
 
-    if _mentions("INVALID_ARGUMENT") or code == 400:
+    if _mentions("INVALID_ARGUMENT") or code == 400 or status_code == 400:
         user_message = (
             "The AI provider rejected the request (400 INVALID_ARGUMENT), usually "
             "an unsupported model parameter or an oversized request. Please try "
             "again; if it keeps happening, contact support."
         )
-    elif _mentions("RESOURCE_EXHAUSTED") or code == 429:
+    elif _mentions("RESOURCE_EXHAUSTED") or code == 429 or status_code == 429:
         user_message = (
             "The AI provider is rate-limiting requests right now. Please wait a "
             "moment and try again."
         )
-    elif _mentions("PERMISSION_DENIED") or _mentions("UNAUTHENTICATED") or code in (401, 403):
+    elif (
+        _mentions("PERMISSION_DENIED")
+        or _mentions("UNAUTHENTICATED")
+        or _mentions("INVALID_API_KEY")
+        or code in (401, 403)
+        or status_code in (401, 403)
+    ):
         user_message = (
             "The AI provider rejected the API key (authentication error). Please "
             "check the configured key and try again."

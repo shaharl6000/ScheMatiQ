@@ -1,14 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
-import {
-  getAvailableProviders,
-  getDefaultModelForProvider,
-  type LLMProviderKey,
-} from '@/constants';
 import { cloudAPI, configAPI, loadAPI } from '@/services/api';
-import type { DocumentUploadResult, VisualizationSession } from '@/types';
+import type { DocumentUploadResult, SchemaData, VisualizationSession } from '@/types';
 import type { DocumentListResponse } from '@/types/unit';
-import { getApiKeyForProvider, getConfiguredProviders } from '@/utils/apiKeyStorage';
+import { getApiKeyForProvider } from '@/utils/apiKeyStorage';
 
 import type { SheetId } from '../types';
 import { describeRequestError } from '../helpers';
@@ -20,6 +15,7 @@ type UseAddDocumentsOptions = {
   sessionId?: string;
   documents: DocumentListResponse | null;
   session: VisualizationSession | null;
+  schema?: SchemaData | null;
   refresh: (options?: { silent?: boolean }) => Promise<void>;
   setActiveSheet: (sheet: SheetId) => void;
   toast: (props: {
@@ -36,6 +32,7 @@ export function useAddDocuments({
   sessionId,
   documents,
   session,
+  schema,
   refresh,
   setActiveSheet,
   toast,
@@ -125,25 +122,42 @@ export function useAddDocuments({
     }
   }, [addDocsFiles, addDocsUploading, refresh, sessionId]);
 
-  // Step 2: extract the queued documents with the existing schema. The LLM
-  // config is resolved exactly like re-extraction; the backend additionally
-  // falls back to the session's stored value_extraction_backend when none is
-  // passed. New rows stream into the table via the existing WebSocket handler.
+  // Step 2: extract the queued documents with the existing schema.
+  // Mirrors useReextraction: do NOT guess a provider/model from localStorage
+  // (which previously picked available[0], e.g. OpenAI, even for Gemini
+  // sessions). By default, send no llm_config so the backend resolves the
+  // session's own saved value_extraction_backend. Only attach a BYOK key when
+  // allow_llm_config is enabled AND we hold a key for the project's *own*
+  // configured provider (paired with that same provider/model).
   const processAddDocuments = useCallback(async () => {
     if (!sessionId || addDocsProcessing) return;
     setAddDocsProcessing(true);
     setAddDocsError(null);
     try {
-      const cfg = await configAPI.getConfig().catch(() => ({ allow_llm_config: true }));
-      const configured = await getConfiguredProviders();
-      const available = getAvailableProviders(configured);
-      const provider: LLMProviderKey = !cfg.allow_llm_config
-        ? 'gemini'
-        : (available[0] ?? 'gemini');
-      const model = getDefaultModelForProvider(provider);
-      const apiKey = await getApiKeyForProvider(provider);
-      const llmConfig: Record<string, unknown> = { provider, model, temperature: 0 };
-      if (apiKey) llmConfig.api_key = apiKey;
+      let llmConfig: Record<string, unknown> | undefined;
+      try {
+        const cfg = await configAPI.getConfig().catch(() => null);
+        const backend = schema?.llm_configuration?.value_extraction_backend;
+        const provider = backend?.provider;
+        if (
+          cfg?.allow_llm_config &&
+          backend &&
+          (provider === 'openai' || provider === 'gemini' || provider === 'together')
+        ) {
+          const apiKey = await getApiKeyForProvider(provider);
+          if (apiKey) {
+            llmConfig = {
+              provider,
+              model: backend.model,
+              temperature: backend.temperature ?? 0,
+              api_key: apiKey,
+            };
+          }
+        }
+      } catch {
+        // Non-fatal: fall through with no llm_config and let the server
+        // resolve provider/model/key from its own saved config or env.
+      }
 
       await loadAPI.processDocuments(sessionId, llmConfig);
       setAddDocsResult(null);
@@ -160,7 +174,7 @@ export function useAddDocuments({
     } finally {
       setAddDocsProcessing(false);
     }
-  }, [addDocsProcessing, refresh, sessionId, setActiveSheet, toast]);
+  }, [addDocsProcessing, refresh, schema, sessionId, setActiveSheet, toast]);
 
   // Reject files whose name already exists in the project so an already-extracted
   // source is never uploaded and re-processed. Matches on the full name and on the
