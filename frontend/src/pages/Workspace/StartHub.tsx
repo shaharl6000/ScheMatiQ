@@ -14,7 +14,7 @@
 //     behind the muted Open icon in the top bar.
 // Parent: Workspace (index.tsx).
 
-import { type ClipboardEvent, type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ClipboardEvent, type CSSProperties, type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
@@ -62,6 +62,34 @@ function formatCostShort(estimate: CostEstimate): string {
 }
 
 const ACCEPTED_EXTS = ['.txt', '.md', '.pdf', '.doc', '.docx', '.rtf', '.json'];
+
+// Piecewise-linear scale curve for the living sentence based on question length.
+// Keeps the full hero size for the placeholder and short phrases, then smoothly
+// scales down as the user types or pastes longer research questions so the
+// sentence and Build CTA stay comfortably visible on screen.
+const SENTENCE_SCALE_STOPS: ReadonlyArray<readonly [number, number]> = [
+  [20, 1],
+  [45, 0.78],
+  [90, 0.58],
+  [160, 0.45],
+  [260, 0.38],
+  [380, 0.34],
+];
+
+export function getStartHubFontScale(text: string): number {
+  const len = text.trim().length;
+  const first = SENTENCE_SCALE_STOPS[0];
+  if (len <= first[0]) return first[1];
+  for (let i = 1; i < SENTENCE_SCALE_STOPS.length; i += 1) {
+    const [prevLen, prevScale] = SENTENCE_SCALE_STOPS[i - 1];
+    const [nextLen, nextScale] = SENTENCE_SCALE_STOPS[i];
+    if (len <= nextLen) {
+      const t = (len - prevLen) / (nextLen - prevLen);
+      return Number((prevScale + t * (nextScale - prevScale)).toFixed(3));
+    }
+  }
+  return SENTENCE_SCALE_STOPS[SENTENCE_SCALE_STOPS.length - 1][1];
+}
 
 function insertPlainTextAtCaret(text: string): void {
   const selection = window.getSelection();
@@ -472,6 +500,11 @@ export function StartHub({
   const docsNudge = nudging && !hasDocuments;
 
   const questionState = questionFocused ? 'editing' : hasQuery ? 'filled' : 'empty';
+  const sentenceFontScale = useMemo(() => getStartHubFontScale(query), [query]);
+  const sentenceStyle = useMemo(
+    () => ({ '--starthub-font-scale': sentenceFontScale } as CSSProperties),
+    [sentenceFontScale],
+  );
   const docsState = windowDragging || docSlotDragOver
     ? 'drag'
     : docsPopoverOpen
@@ -533,7 +566,7 @@ export function StartHub({
         {/* =================================================================
             THE LIVING SENTENCE (single-line on desktop, balanced wrap on small)
            ================================================================= */}
-        <h1 className="starthub-sentence">
+        <h1 className="starthub-sentence" style={sentenceStyle}>
           {/* Keep "Structure [ your documents ]" grouped so narrow screens wrap cleanly */}
           <span className="starthub-docs-clause">
             <span>Structure </span>
