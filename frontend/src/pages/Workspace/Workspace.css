@@ -1720,11 +1720,15 @@
 }
 
 .starthub-sentence {
+  --starthub-hero-size: clamp(1.75rem, 3.55vw, 3.2rem);
   font-family: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-  font-size: clamp(1.75rem, 3.55vw, 3.2rem);
+  font-size: max(
+    clamp(1.35rem, 2.3vw, 2.1rem),
+    calc(var(--starthub-hero-size) * var(--starthub-font-scale, 1))
+  );
   line-height: 1.48;
   font-weight: 600;
-  letter-spacing: -0.035em;
+  letter-spacing: calc(-0.012em - 0.023em * var(--starthub-font-scale, 1));
   color: hsl(var(--foreground) / 0.88);
   text-align: center;
   text-wrap: balance;
@@ -1735,9 +1739,7 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 0.38em;
-  font-size: clamp(1.35rem, 2.3vw, 2.1rem);
-  letter-spacing: -0.025em;
+  gap: 0.16em;
 }
 
 .starthub-lead-clause {
@@ -1787,9 +1789,9 @@
 
 .starthub-sentence[data-stacked="true"] .starthub-question-slot {
   width: fit-content;
-  max-width: min(90vw, 620px);
-  font-size: max(1.0625rem, calc(clamp(1.5rem, 2.8vw, 2.4rem) * var(--starthub-font-scale, 1)));
-  letter-spacing: calc(-0.01em - 0.02em * var(--starthub-font-scale, 1));
+  max-width: min(90vw, 680px);
+  font-size: max(1.0625rem, calc(var(--starthub-hero-size) * var(--starthub-font-scale, 1)));
+  letter-spacing: calc(-0.012em - 0.023em * var(--starthub-font-scale, 1));
   transition:
     font-size 160ms ease-out,
     letter-spacing 160ms ease-out,
