@@ -120,6 +120,7 @@ function renderCategoryPillCell(
   _col: number,
   _prop: string | number,
   value: unknown,
+  explicitBucket?: number,
 ): void {
   const text = value == null ? '' : String(value).trim();
   td.textContent = '';
@@ -129,10 +130,12 @@ function renderCategoryPillCell(
     td.textContent = text;
     return;
   }
+  const bucket = explicitBucket !== undefined ? explicitBucket : categoryHueBucket(text);
   const pill = document.createElement('span');
   pill.className = 'workspace-cat-pill';
-  pill.setAttribute('data-bucket', String(categoryHueBucket(text)));
+  pill.setAttribute('data-bucket', String(bucket));
   pill.setAttribute('dir', 'auto');
+  pill.title = `Visual grouping color for "${text}" — identical values share a tint (not a verification status)`;
   pill.textContent = text;
   td.appendChild(pill);
 }
@@ -189,6 +192,7 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
   sessionMissing,
   compactRows,
   flatSortMode,
+  coloredColumns,
   onInspectColumn,
   extractingColumns,
   layoutRevision,
@@ -298,6 +302,9 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
   // When true, disables visual cell merging on the Data sheet so Handsontable
   // column sorting works safely even when documents/units span multiple rows.
   flatSortMode?: boolean;
+  // Columns explicitly opted into value-grouping pill colors via the toolbar
+  // paintbrush control. Empty by default so colors never clutter the grid unasked.
+  coloredColumns?: Set<string>;
   // Opens the slide-over Column Inspector drawer for the given schema column.
   onInspectColumn?: (columnName: string) => void;
   // Column canonical names currently being extracted/filled (shows shimmer).
@@ -757,6 +764,74 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
   }, [activeSheet, data.rows.length, dataColumnNames, dataGrounding, dataRows, dataUngrounded]);
   const colHealthRef = useRef(colHealthMap);
   colHealthRef.current = colHealthMap;
+
+  // Deterministic per-column sequential palette index (0..7) so every colored
+  // column starts from the same ordered palette: a 2-value column always uses
+  // buckets 0 & 1, a 3-value column uses 0, 1 & 2, etc., with zero hash collisions
+  // up to 8 distinct values. Stored in a ref so the cell renderer stays stable.
+  const colValueBucketMap = useMemo(() => {
+    const outer = new Map<string, Map<string, number>>();
+    if (activeSheet !== 'data' || !coloredColumns || coloredColumns.size === 0) return outer;
+    for (const col of dataColumnNames) {
+      if (!coloredColumns.has(col)) continue;
+      const colMeta = schemaColumns.find((c) => c.name === col);
+      const valueToBucket = new Map<string, number>();
+      let nextIdx = 0;
+      const assign = (raw: string) => {
+        const trimmed = raw.trim();
+        if (!trimmed || trimmed.length > 48) return;
+        const norm = trimmed.toLowerCase();
+        if (!valueToBucket.has(norm)) {
+          valueToBucket.set(norm, nextIdx % 8);
+          nextIdx += 1;
+        }
+      };
+      // Honor declared allowed_values order first so schema-defined categories
+      // keep a stable color order regardless of which values appear in rows.
+      if (Array.isArray(colMeta?.allowed_values)) {
+        for (const allowed of colMeta.allowed_values) {
+          if (allowed != null) assign(String(allowed));
+        }
+      }
+      // Collect remaining observed values in sorted order so row sorting never
+      // shifts colors.
+      const observed = new Set<string>();
+      for (let i = 0; i < dataRows.length; i += 1) {
+        const val = dataRows[i]?.[col];
+        if (val != null) {
+          const trimmed = String(val).trim();
+          if (trimmed && trimmed.length <= 48 && !valueToBucket.has(trimmed.toLowerCase())) {
+            observed.add(trimmed);
+          }
+        }
+      }
+      Array.from(observed)
+        .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
+        .forEach(assign);
+      outer.set(col, valueToBucket);
+    }
+    return outer;
+  }, [activeSheet, coloredColumns, dataColumnNames, dataRows, schemaColumns]);
+  const colValueBucketRef = useRef(colValueBucketMap);
+  colValueBucketRef.current = colValueBucketMap;
+
+  const renderCategoryPill = useCallback(
+    (
+      instance: unknown,
+      td: HTMLTableCellElement,
+      row: number,
+      col: number,
+      prop: string | number,
+      value: unknown,
+    ): void => {
+      const text = value == null ? '' : String(value).trim();
+      const colKey = typeof prop === 'string' ? prop : String(prop);
+      const bucket = colValueBucketRef.current.get(colKey)?.get(text.toLowerCase());
+      renderCategoryPillCell(instance, td, row, col, prop, value, bucket);
+    },
+    [],
+  );
+
   const semanticGrid = true;
   const semanticGridRef = useRef(true);
   const inspectColumnRef = useRef(onInspectColumn);
@@ -1290,20 +1365,17 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
         // header explains itself with the schema definition on hover.
         const colMeta = schemaColumns.find((c) => c.name === name);
         const definition = colMeta?.definition?.trim();
-        const isCategory =
-          Boolean(semanticGrid) &&
-          (colMeta?.value_kind === 'category' ||
-            (Array.isArray(colMeta?.allowed_values) && colMeta.allowed_values.length > 1));
+        const isColored = Boolean(coloredColumns?.has(name));
         return {
           key: name,
           label: columnDisplayLabel(name),
           width: 190,
           headerTooltip: definition || undefined,
-          ...(isCategory ? { renderer: renderCategoryPillCell } : {}),
+          ...(isColored ? { renderer: renderCategoryPill } : {}),
         };
       }),
     ];
-  }, [activeSheet, dataColumnNames, columnDisplayLabel, schemaColumns, schema?.observation_unit?.name, semanticGrid, dataView, renderGroupCell]);
+  }, [activeSheet, dataColumnNames, columnDisplayLabel, schemaColumns, schema?.observation_unit?.name, semanticGrid, dataView, renderGroupCell, coloredColumns, renderCategoryPill]);
 
   const sheet = useMemo((): { rows: Record<string, any>[]; columns: SheetColumn[]; minSpareRows?: number } => {
     if (activeSheet === 'schema') {

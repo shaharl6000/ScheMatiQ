@@ -12,8 +12,9 @@ import {
   FolderPlus,
   Italic,
   LifeBuoy,
-  Plus,
   Loader2,
+  Paintbrush,
+  Plus,
   Printer,
   Quote,
   Redo2,
@@ -93,6 +94,10 @@ export function SpreadsheetChrome({
   canUndo,
   canRedo,
   onAddColumn,
+  colorColumns,
+  coloredColumns,
+  onToggleColoredColumn,
+  onSetAllColoredColumns,
   estimatingCost,
   minimalChrome,
 }: {
@@ -130,6 +135,10 @@ export function SpreadsheetChrome({
   compactRows?: boolean;
   canUndo?: boolean;
   canRedo?: boolean;
+  colorColumns?: Array<{ name: string; label: string }>;
+  coloredColumns?: Set<string>;
+  onToggleColoredColumn?: (columnName: string) => void;
+  onSetAllColoredColumns?: (colorAll: boolean) => void;
   estimatingCost?: boolean;
   minimalChrome?: boolean;
 }) {
@@ -432,6 +441,72 @@ export function SpreadsheetChrome({
           <Rows3 className="h-3.5 w-3.5" />
           <span>{compactRows ? 'Compact' : 'Comfortable'}</span>
         </button>
+
+        {colorColumns && coloredColumns && onToggleColoredColumn && onSetAllColoredColumns && (
+          <Popover>
+            <PopoverTrigger asChild>
+              <button
+                className="workspace-toolbar-action"
+                type="button"
+                data-active={coloredColumns.size > 0}
+                aria-pressed={coloredColumns.size > 0}
+                disabled={!canUseProjectActions || colorColumns.length === 0}
+                title="Color repeating values by column (visual grouping only — does not indicate verification status)"
+                aria-label="Color values by column"
+              >
+                <Paintbrush className="h-3.5 w-3.5" />
+                {coloredColumns.size > 0 && <span>{coloredColumns.size}</span>}
+              </button>
+            </PopoverTrigger>
+            <PopoverContent align="start" className="w-64 p-2.5">
+              <div className="mb-1 text-xs font-semibold text-foreground">
+                Color values by column
+              </div>
+              <p className="mb-2 text-[11px] leading-snug text-muted-foreground">
+                Identical values get matching tints for visual grouping only. Colors do not indicate verification status.
+              </p>
+              <div className="mb-2 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  className="flex-1 rounded border border-border bg-background px-2 py-1 text-[11px] font-medium text-foreground hover:bg-accent disabled:opacity-50"
+                  disabled={coloredColumns.size === colorColumns.length}
+                  onClick={() => onSetAllColoredColumns(true)}
+                >
+                  Color all
+                </button>
+                <button
+                  type="button"
+                  className="flex-1 rounded border border-border bg-background px-2 py-1 text-[11px] font-medium text-foreground hover:bg-accent disabled:opacity-50"
+                  disabled={coloredColumns.size === 0}
+                  onClick={() => onSetAllColoredColumns(false)}
+                >
+                  Clear all
+                </button>
+              </div>
+              <div className="max-h-56 space-y-0.5 overflow-y-auto pr-0.5">
+                {colorColumns.map((col) => {
+                  const checked = coloredColumns.has(col.name);
+                  return (
+                    <label
+                      key={col.name}
+                      className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-xs text-foreground hover:bg-accent/60"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => onToggleColoredColumn(col.name)}
+                        className="h-3.5 w-3.5 rounded border-border accent-primary"
+                      />
+                      <span className="truncate" title={col.label}>
+                        {col.label}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            </PopoverContent>
+          </Popover>
+        )}
 
         <span className="workspace-toolbar-separator" />
 

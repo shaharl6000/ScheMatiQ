@@ -1769,6 +1769,55 @@ function Workspace() {
     [schema?.schema],
   );
 
+  // Visual value-grouping colors per column. Category columns default to
+  // colored once per session; users can toggle any column (or all/none) via
+  // the toolbar paintbrush popover.
+  const [coloredColumns, setColoredColumns] = useState<Set<string>>(() => new Set());
+  const colorInitSessionRef = useRef<string | null>(null);
+  useEffect(() => {
+    colorInitSessionRef.current = null;
+    setColoredColumns(new Set());
+  }, [sessionId]);
+
+  useEffect(() => {
+    if (!sessionId || nonExcerptSchemaCols.length === 0) return;
+    if (colorInitSessionRef.current === sessionId) return;
+    colorInitSessionRef.current = sessionId;
+    const defaultCategoryCols = nonExcerptSchemaCols
+      .filter(
+        (col) =>
+          col.value_kind === 'category' ||
+          (Array.isArray(col.allowed_values) && col.allowed_values.length > 1),
+      )
+      .map((col) => col.name);
+    setColoredColumns(new Set(defaultCategoryCols));
+  }, [sessionId, nonExcerptSchemaCols]);
+
+  const colorColumns = useMemo(
+    () =>
+      nonExcerptSchemaCols.map((col) => ({
+        name: col.name,
+        label: col.display_name || col.name,
+      })),
+    [nonExcerptSchemaCols],
+  );
+
+  const toggleColoredColumn = useCallback((columnName: string) => {
+    setColoredColumns((prev) => {
+      const next = new Set(prev);
+      if (next.has(columnName)) next.delete(columnName);
+      else next.add(columnName);
+      return next;
+    });
+  }, []);
+
+  const setAllColoredColumns = useCallback(
+    (colorAll: boolean) => {
+      setColoredColumns(colorAll ? new Set(colorColumns.map((c) => c.name)) : new Set());
+    },
+    [colorColumns],
+  );
+
   // Table health scan: ungrounded, off-list and confirmed-empty cells. Stores the
   // row index into activeDataSet (the rows the grid renders) and the column NAME;
   // the grid column is resolved at jump time with propToCol, so the result does
@@ -1884,6 +1933,7 @@ function Workspace() {
         sessionMissing={sessionMissing}
         compactRows={compactRows}
         flatSortMode={flatSortMode}
+        coloredColumns={coloredColumns}
         onInspectColumn={handleOpenColumnInspector}
         extractingColumns={extractingColumns}
         layoutRevision={gridLayoutRevision}
@@ -2202,6 +2252,10 @@ function Workspace() {
         compactRows={compactRows}
         canUndo={historyCounts.undo > 0}
         canRedo={historyCounts.redo > 0}
+        colorColumns={colorColumns}
+        coloredColumns={coloredColumns}
+        onToggleColoredColumn={toggleColoredColumn}
+        onSetAllColoredColumns={setAllColoredColumns}
         estimatingCost={estimatingCost}
         minimalChrome={isHomeScreen}
       />
@@ -2324,9 +2378,9 @@ function Workspace() {
                       type="button"
                       className="workspace-health-pill is-offlist"
                       onClick={() => jumpToHealthCell('offlist')}
-                      title="Jump to next value outside column allowed_values"
+                      title="Jump to next value not in the column's allowed values"
                     >
-                      Off-list ({tableHealth.offlist.length})
+                      Not in allowed values ({tableHealth.offlist.length})
                     </button>
                   )}
                   {tableHealth.confirmedEmpty.length > 0 && (

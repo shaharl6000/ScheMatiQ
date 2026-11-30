@@ -384,7 +384,7 @@ export function ColumnInspectorDrawer({
                 <div className="pt-1 border-t border-border/60 space-y-1.5">
                   <div className="flex items-center gap-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
                     <AlertTriangle className="h-3 w-3" />
-                    <span>Off-list values found in table — click to allow:</span>
+                    <span>Found in table, not in allowed values — click to add:</span>
                   </div>
                   <div className="flex flex-wrap gap-1">
                     {stats.offListValues.map((val) => (
