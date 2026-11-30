@@ -1065,6 +1065,17 @@
   unicode-bidi: plaintext;
   text-align: var(--workspace-table-text-align, start);
   text-decoration: var(--workspace-table-text-decoration, none);
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
+.workspace-grid-surface[data-compact-rows="true"] .workspace-hot .handsontable td {
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  line-height: 20px;
 }
 
 .workspace-hot .handsontable .handsontableInput {
@@ -1619,29 +1630,459 @@
 
 .workspace-legend-ungrounded {
   font-style: italic;
-  color: hsl(var(--muted-foreground));
+  background: hsl(44 96% 52% / 0.14);
+  color: hsl(36 68% 28%);
 }
 
 .workspace-legend-ungrounded::after {
   content: '?';
   font-style: normal;
-  font-weight: 600;
+  font-weight: 700;
+  color: hsl(36 88% 40%);
 }
 
 .workspace-legend-empty {
   font-style: italic;
-  color: hsl(var(--muted-foreground));
+  color: hsl(215 18% 42%);
+  background: repeating-linear-gradient(
+    -45deg,
+    hsl(215 18% 93%),
+    hsl(215 18% 93%) 4px,
+    hsl(215 18% 97%) 4px,
+    hsl(215 18% 97%) 8px
+  );
 }
 
 .workspace-legend-off-list {
-  text-decoration: underline dashed hsl(var(--muted-foreground));
+  text-decoration: underline wavy hsl(354 78% 48%);
   text-underline-offset: 3px;
+  background: hsl(354 84% 56% / 0.1);
+  color: hsl(354 68% 34%);
 }
 
 .workspace-legend-note {
   margin: 0.75rem 0 0;
   font-size: 0.75rem;
   color: hsl(var(--muted-foreground));
+}
+
+/* Data sub-toolbar (replaces hardcoded light inline borders) */
+.workspace-data-toolbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid hsl(var(--border));
+  background: hsl(var(--background));
+}
+
+.workspace-data-toolbar-sep {
+  width: 1px;
+  height: 20px;
+  background: hsl(var(--border));
+  margin: 0 2px;
+}
+
+/* Inline floating Find bar inside the grid wrap */
+.workspace-inline-search {
+  position: absolute;
+  top: 10px;
+  right: 16px;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px 5px 10px;
+  border-radius: 10px;
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--popover) / 0.97);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 8px 24px -4px rgb(0 0 0 / 0.16), 0 2px 6px rgb(0 0 0 / 0.08);
+  min-width: 270px;
+  max-width: min(380px, calc(100% - 24px));
+}
+
+.workspace-inline-search-input {
+  flex: 1 1 auto;
+  min-width: 110px;
+  border: 0;
+  background: transparent;
+  color: hsl(var(--foreground));
+  font-size: 12.5px;
+  outline: none;
+}
+
+.workspace-inline-search-input::placeholder {
+  color: hsl(var(--muted-foreground) / 0.7);
+}
+
+.workspace-inline-search-count {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: hsl(var(--muted-foreground));
+  white-space: nowrap;
+}
+
+.workspace-inline-search-count.is-empty {
+  color: hsl(var(--destructive));
+}
+
+.workspace-inline-search-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border-left: 1px solid hsl(var(--border));
+  padding-left: 4px;
+}
+
+.workspace-inline-search-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  border: 0;
+  background: transparent;
+  color: hsl(var(--foreground));
+  cursor: pointer;
+}
+
+.workspace-inline-search-btn:hover:not(:disabled) {
+  background: hsl(var(--accent));
+}
+
+.workspace-inline-search-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+/* Command palette dialog polish */
+.workspace-cmd-dialog > button[class*="absolute"] {
+  display: none;
+}
+
+/* Compact Cmd+K trigger button in toolbar */
+.workspace-cmdk-trigger {
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--background));
+  color: hsl(var(--muted-foreground));
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.workspace-cmdk-trigger:hover {
+  background: hsl(var(--accent));
+  color: hsl(var(--foreground));
+}
+
+.workspace-cmdk-kbd {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--muted) / 0.7);
+  color: hsl(var(--muted-foreground));
+}
+
+/* Highlighted Re-extract action when schema/unit edits are pending */
+.workspace-toolbar-action.is-primary-pulse {
+  border-color: hsl(152 55% 40%);
+  background: hsl(152 60% 94%);
+  color: hsl(152 62% 24%);
+  font-weight: 600;
+}
+
+.workspace-toolbar-action.is-primary-pulse:hover {
+  background: hsl(152 58% 89%);
+}
+
+.workspace-toolbar-action[data-active="true"] {
+  border-color: hsl(var(--primary) / 0.45);
+  background: hsl(var(--primary) / 0.1);
+  color: hsl(var(--primary));
+}
+
+/* Health filter pills inside Data sub-toolbar */
+.workspace-health-pills {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.workspace-health-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--muted) / 0.45);
+  color: hsl(var(--foreground));
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, border-color 0.12s ease, transform 0.1s ease;
+}
+
+.workspace-health-pill:hover {
+  transform: translateY(-0.5px);
+}
+
+.workspace-health-pill.is-ungrounded {
+  border-color: hsl(44 82% 68%);
+  background: hsl(44 96% 94%);
+  color: hsl(36 80% 28%);
+}
+
+.workspace-health-pill.is-ungrounded:hover {
+  background: hsl(44 96% 88%);
+}
+
+.workspace-health-pill.is-offlist {
+  border-color: hsl(354 76% 74%);
+  background: hsl(354 88% 96%);
+  color: hsl(354 72% 36%);
+}
+
+.workspace-health-pill.is-offlist:hover {
+  background: hsl(354 88% 91%);
+}
+
+.workspace-health-pill.is-empty {
+  border-color: hsl(215 20% 76%);
+  background: repeating-linear-gradient(
+    -45deg,
+    hsl(215 18% 93%),
+    hsl(215 18% 93%) 4px,
+    hsl(215 18% 97%) 4px,
+    hsl(215 18% 97%) 8px
+  );
+  color: hsl(215 22% 34%);
+}
+
+.workspace-health-pill.is-empty:hover {
+  border-color: hsl(215 22% 66%);
+}
+
+/* ==================================================================   Semantic Grid Mode (data-semantic-grid="true"): unified modern research
+   palette, category pills, column quality micro-bars, stronger provenance.
+   ========================================================================= */
+
+.workspace-root[data-semantic-grid="true"] .workspace-chrome {
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+  border-bottom-color: hsl(var(--border));
+}
+
+.workspace-root[data-semantic-grid="true"] .workspace-toolbar-row {
+  border-top-color: hsl(var(--border) / 0.7);
+  background: hsl(var(--muted) / 0.22);
+}
+
+.workspace-root[data-semantic-grid="true"] .workspace-sheet-pane {
+  background: hsl(var(--background));
+}
+
+.workspace-root[data-semantic-grid="true"] .workspace-hot .handsontable .htCore thead th {
+  position: relative;
+  background: hsl(210 25% 97%);
+  border-color: hsl(var(--border));
+  color: hsl(222 30% 22%);
+  font-weight: 600;
+}
+
+.workspace-root[data-semantic-grid="true"] .workspace-hot .handsontable .htCore tbody th {
+  background: hsl(210 22% 98%);
+  border-color: hsl(var(--border));
+  color: hsl(var(--muted-foreground));
+  font-weight: 500;
+}
+
+.workspace-root[data-semantic-grid="true"] .workspace-hot .handsontable .ht_master .htCore tbody tr:nth-child(even) > td:not(.current):not(.area):not(.highlight) {
+  background: hsl(210 25% 99%);
+}
+
+/* 3px quality micro-bar along bottom edge of each Data schema column header */
+.workspace-col-health-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  pointer-events: none;
+  background: linear-gradient(
+    to right,
+    hsl(152 62% 42%) 0%,
+    hsl(152 62% 42%) var(--pct-grounded, 0%),
+    hsl(214 60% 62%) var(--pct-grounded, 0%),
+    hsl(214 60% 62%) var(--pct-plain, 0%),
+    hsl(38 92% 52%) var(--pct-plain, 0%),
+    hsl(38 92% 52%) var(--pct-ungrounded, 0%),
+    hsl(var(--border) / 0.55) var(--pct-ungrounded, 0%),
+    hsl(var(--border) / 0.55) 100%
+  );
+}
+
+/* Opt-in value-grouping pill chips (explicitly avoids green/amber/orange/status-blue) */
+.workspace-cat-pill {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 0.92em;
+  font-weight: 500;
+  line-height: 1.45;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border: 1px solid transparent;
+  cursor: help;
+}
+
+.workspace-cat-pill[data-bucket="0"] { background: hsl(268 74% 94%); color: hsl(268 54% 34%); border-color: hsl(268 56% 84%); }
+.workspace-cat-pill[data-bucket="1"] { background: hsl(186 64% 92%); color: hsl(188 64% 25%); border-color: hsl(186 50% 80%); }
+.workspace-cat-pill[data-bucket="2"] { background: hsl(316 68% 94%); color: hsl(316 54% 34%); border-color: hsl(316 52% 84%); }
+.workspace-cat-pill[data-bucket="3"] { background: hsl(236 74% 94%); color: hsl(236 56% 34%); border-color: hsl(236 56% 84%); }
+.workspace-cat-pill[data-bucket="4"] { background: hsl(250 68% 94%); color: hsl(250 52% 35%); border-color: hsl(250 52% 84%); }
+.workspace-cat-pill[data-bucket="5"] { background: hsl(215 16% 93%); color: hsl(215 20% 30%); border-color: hsl(215 14% 83%); }
+.workspace-cat-pill[data-bucket="6"] { background: hsl(286 58% 94%); color: hsl(286 48% 34%); border-color: hsl(286 44% 84%); }
+.workspace-cat-pill[data-bucket="7"] { background: hsl(196 68% 92%); color: hsl(198 64% 26%); border-color: hsl(196 52% 80%); }
+
+.dark .workspace-cat-pill[data-bucket="0"] { background: hsl(268 42% 24%); color: hsl(268 80% 84%); border-color: hsl(268 40% 34%); }
+.dark .workspace-cat-pill[data-bucket="1"] { background: hsl(186 44% 21%); color: hsl(186 76% 80%); border-color: hsl(186 42% 32%); }
+.dark .workspace-cat-pill[data-bucket="2"] { background: hsl(316 40% 24%); color: hsl(316 76% 84%); border-color: hsl(316 38% 34%); }
+.dark .workspace-cat-pill[data-bucket="3"] { background: hsl(236 42% 24%); color: hsl(236 80% 84%); border-color: hsl(236 40% 34%); }
+.dark .workspace-cat-pill[data-bucket="4"] { background: hsl(250 40% 24%); color: hsl(250 78% 84%); border-color: hsl(250 38% 34%); }
+.dark .workspace-cat-pill[data-bucket="5"] { background: hsl(215 16% 24%); color: hsl(215 20% 82%); border-color: hsl(215 14% 34%); }
+.dark .workspace-cat-pill[data-bucket="6"] { background: hsl(286 38% 24%); color: hsl(286 72% 84%); border-color: hsl(286 36% 34%); }
+.dark .workspace-cat-pill[data-bucket="7"] { background: hsl(196 44% 21%); color: hsl(196 76% 82%); border-color: hsl(196 42% 32%); }
+
+/* Tabular numbers for numeric / date columns */
+.workspace-hot .handsontable td.workspace-cell-numeric {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Stronger provenance markers under semanticGrid */
+.workspace-root[data-semantic-grid="true"] .workspace-hot .handsontable td.has-grounding::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: hsl(152 62% 42%);
+  opacity: 0.72;
+  transition: transform 0.12s ease, opacity 0.12s ease;
+}
+
+.workspace-root[data-semantic-grid="true"] .workspace-hot .handsontable td.has-grounding:hover::after {
+  transform: scale(1.4);
+  opacity: 1;
+}
+
+.workspace-root[data-semantic-grid="true"] .workspace-hot .handsontable td.cell-ungrounded {
+  background: hsl(44 96% 52% / 0.12) !important;
+  color: hsl(36 68% 28%);
+}
+
+.workspace-root[data-semantic-grid="true"] .workspace-hot .handsontable td.cell-ungrounded::after {
+  content: '?';
+  top: 2px;
+  right: 4px;
+  color: hsl(36 88% 40%);
+  font-weight: 700;
+}
+
+.workspace-root[data-semantic-grid="true"] .workspace-hot .handsontable td.cell-off-list {
+  text-decoration: underline wavy hsl(354 78% 48%);
+  background: hsl(354 84% 56% / 0.1) !important;
+  color: hsl(354 68% 34%);
+}
+
+.dark .workspace-root[data-semantic-grid="true"] .workspace-hot .handsontable td.cell-ungrounded {
+  background: hsl(44 90% 50% / 0.14) !important;
+  color: hsl(44 82% 76%);
+}
+
+.dark .workspace-root[data-semantic-grid="true"] .workspace-hot .handsontable td.cell-ungrounded::after {
+  color: hsl(44 92% 66%);
+}
+
+.dark .workspace-root[data-semantic-grid="true"] .workspace-hot .handsontable td.cell-off-list {
+  text-decoration: underline wavy hsl(354 82% 66%);
+  background: hsl(354 80% 56% / 0.16) !important;
+  color: hsl(354 82% 78%);
+}
+
+/* Confirmed-empty ("Not found") uses a subtle diagonal hatch so it stands out
+   clearly from plain white/zebra-striped cells without adding another status hue. */
+.workspace-root[data-semantic-grid="true"] .workspace-hot .handsontable td.cell-confirmed-empty {
+  background: repeating-linear-gradient(
+    -45deg,
+    hsl(215 18% 93% / 0.85),
+    hsl(215 18% 93% / 0.85) 4px,
+    hsl(215 18% 97% / 0.85) 4px,
+    hsl(215 18% 97% / 0.85) 8px
+  ) !important;
+}
+
+.workspace-root[data-semantic-grid="true"] .workspace-hot .handsontable td.cell-confirmed-empty::after {
+  color: hsl(215 18% 42%);
+}
+
+.dark .workspace-root[data-semantic-grid="true"] .workspace-hot .handsontable td.cell-confirmed-empty {
+  background: repeating-linear-gradient(
+    -45deg,
+    hsl(215 18% 18% / 0.85),
+    hsl(215 18% 18% / 0.85) 4px,
+    hsl(215 18% 23% / 0.85) 4px,
+    hsl(215 18% 23% / 0.85) 8px
+  ) !important;
+}
+
+.dark .workspace-root[data-semantic-grid="true"] .workspace-hot .handsontable td.cell-confirmed-empty::after {
+  color: hsl(215 18% 66%);
+}
+
+.dark .workspace-legend-empty,
+.dark .workspace-health-pill.is-empty {
+  border-color: hsl(215 18% 36%);
+  background: repeating-linear-gradient(
+    -45deg,
+    hsl(215 18% 18%),
+    hsl(215 18% 18%) 4px,
+    hsl(215 18% 23%) 4px,
+    hsl(215 18% 23%) 8px
+  );
+  color: hsl(215 18% 72%);
+}
+
+.workspace-root[data-semantic-grid="true"] .workspace-hot .handsontable td.cell-human-edited {
+  box-shadow: inset 3px 0 0 hsl(214 88% 54%);
+}
+
+/* Extra legend samples */
+.workspace-legend-edited {
+  box-shadow: inset 3px 0 0 hsl(214 88% 54%);
 }
 
 /* Observation Unit Review attention banner */
