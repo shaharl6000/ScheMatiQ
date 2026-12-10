@@ -19,14 +19,17 @@ Usage:
 Writes <input>_predictor.csv next to the input, and caches UniProt replies in
 <input folder>/nes_predictor_cache.json, so a second run needs no network.
 
-cluster_id groups the proteins by sequence similarity (MMseqs2 easy-cluster, 30% identity, 80% coverage by
-default). Split train / test by split_group instead: it joins the NESs of one protein, and similar NES
-peptides of different proteins (see add_split_groups).
-Without mmseqs installed, cluster_id falls back to the UniProt accession.
+cluster_id groups the proteins by sequence similarity (MMseqs2 cluster, 30% identity, 80% coverage by
+default). split_group joins the rows of one protein, of one MMseqs2 cluster (homologs), and rows whose NES
+peptides are similar (see add_split_groups). split is the fixed train / test split: whole split groups go to
+one side, about --test-frac of the training rows to test with the same share of 1s and 0s as train, chosen
+with --seed (see assign_split). Cross-validation inside train should still group its folds by split_group.
+Without mmseqs installed, cluster_id falls back to the UniProt accession, so homologs from different species
+are not joined.
 
 Not features (bookkeeping, or they give the label away): label, label_group, use_for_training, training_note,
 group_id, cluster_id, uniprot_accession, uniprot_match, nes_confirmed_by_peptide, overlaps_opposite_label,
-length_outside_8_25, missing_nes_peptide, distance_from, split_group.
+length_outside_8_25, missing_nes_peptide, distance_from, split_group, split.
 """
 from __future__ import annotations
 
@@ -40,6 +43,7 @@ import tempfile
 import time
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import requests
 
@@ -509,9 +513,10 @@ NES_MIN_IDENTITY = 0.7   # two NES peptides at least this identical are one fami
 
 def add_split_groups(res: pd.DataFrame) -> None:
     """Adds split_group, the column to split train / test by (GroupKFold(groups=split_group)): rows are joined
-    when they share a protein (group_id), or when their NES peptides are similar (at least NES_MIN_IDENTITY
-    identity over the longer peptide: the same NES from another paper, or the NES of an ortholog). So all
-    NESs of one protein, and similar NESs of different proteins, end up on the same side."""
+    when they share a protein (group_id), when their proteins are in one MMseqs2 cluster (cluster_id:
+    orthologs and paralogs), or when their NES peptides are similar (at least NES_MIN_IDENTITY identity over
+    the longer peptide: the same NES from another paper, or the NES of an ortholog with no UniProt match).
+    So all NESs of one protein family, and similar NESs of different proteins, end up on the same side."""
     parent = list(range(len(res)))
 
     def find(i):
@@ -523,10 +528,13 @@ def add_split_groups(res: pd.DataFrame) -> None:
     def join(i, j):
         parent[find(i)] = find(j)
 
-    first = {}
-    for i, g in enumerate(res["group_id"].fillna("").tolist()):
-        if g:
-            join(i, first.setdefault(g, i))
+    for col in ("group_id", "cluster_id"):
+        if col not in res:
+            continue
+        first = {}
+        for i, g in enumerate(res[col].fillna("").tolist()):
+            if g:
+                join(i, first.setdefault(g, i))
     peps = [(i, p) for i, p in enumerate(res["nes_peptide"].fillna("").tolist()) if p]
     for x, (i, a) in enumerate(peps):
         for j, b in peps[x + 1:]:
@@ -538,6 +546,41 @@ def add_split_groups(res: pd.DataFrame) -> None:
     roots = [find(i) for i in range(len(res))]
     names = {r: f"S{k}" for k, r in enumerate(dict.fromkeys(roots))}
     res["split_group"] = [names[r] for r in roots]
+
+
+def assign_split(res: pd.DataFrame, test_frac: float = 0.2, seed: int = 0) -> None:
+    """Adds split ("train" / "test"): a fixed held-out test set, made of whole split groups, so no protein,
+    homolog or similar NES of a test row is in train. Groups are visited in an order fixed by seed, and a
+    group joins test when that brings test's counts of training 1s and 0s closer to test_frac of each, so
+    test has about test_frac of the training rows and the same share of 1s as train. A group with no
+    training rows follows the same seeded order, test_frac of them to test, so the unlabelled rows of a
+    test protein are never in train either (they are always in the same group as its labelled rows)."""
+    rng = np.random.default_rng(seed)
+    groups = list(dict.fromkeys(res["split_group"].tolist()))
+    order = [groups[k] for k in rng.permutation(len(groups))]
+    train_rows = res["use_for_training"].astype(str).eq("True")
+    lab = res["label"].astype(str)
+    pos = res[train_rows & lab.eq("1")].groupby("split_group").size()
+    neg = res[train_rows & lab.eq("0")].groupby("split_group").size()
+    goal1, goal0 = test_frac * pos.sum(), test_frac * neg.sum()
+    got1 = got0 = 0
+    side = {}
+    unlabelled = 0
+    for g in order:
+        a, b = int(pos.get(g, 0)), int(neg.get(g, 0))
+        if a + b == 0:
+            # every k-th one, k = 1 / test_frac, in the seeded order
+            side[g] = "test" if test_frac > 0 and unlabelled % max(1, round(1 / test_frac)) == 0 else "train"
+            unlabelled += 1
+            continue
+        before = (got1 - goal1) ** 2 + (got0 - goal0) ** 2
+        after = (got1 + a - goal1) ** 2 + (got0 + b - goal0) ** 2
+        if after < before:
+            side[g] = "test"
+            got1, got0 = got1 + a, got0 + b
+        else:
+            side[g] = "train"
+    res["split"] = res["split_group"].map(side)
 
 
 def dedupe(df: pd.DataFrame) -> pd.DataFrame:
@@ -646,6 +689,9 @@ def main():
     ap.add_argument("--cluster-min-id", type=float, default=0.3, help="MMseqs2 --min-seq-id (default 0.3)")
     ap.add_argument("--cluster-cov", type=float, default=0.8, help="MMseqs2 -c coverage (default 0.8)")
     ap.add_argument("--no-cluster", action="store_true", help="skip MMseqs2; cluster_id = UniProt accession")
+    ap.add_argument("--test-frac", type=float, default=0.2, help="share of training rows held out as test "
+                    "(default 0.2)")
+    ap.add_argument("--seed", type=int, default=0, help="seed of the train / test split (default 0)")
     args = ap.parse_args()
 
     df = pd.read_csv(args.table, dtype=str).fillna("")
@@ -675,6 +721,7 @@ def main():
     res = dedupe(res)
     add_clusters(res, cache, args)
     add_split_groups(res)
+    assign_split(res, args.test_frac, args.seed)
     res.to_csv(out_path, index=False, encoding="utf-8-sig")
 
     print(f"\nWrote {out_path}  ({len(res)} rows)")
@@ -683,6 +730,15 @@ def main():
     print(f"\nTraining rows: {len(t)}  (1: {(t.label == '1').sum()}, 0: {(t.label == '0').sum()}), "
           f"proteins: {t['group_id'].nunique()}, homology clusters: {t['cluster_id'].nunique()}, "
           f"split groups: {t['split_group'].nunique()}")
+    largest = t["split_group"].value_counts()
+    if len(largest):
+        print(f"largest split group: {largest.iloc[0]} training rows ({largest.iloc[0] / len(t):.0%})")
+    for name in ("train", "test"):
+        part = t[t["split"] == name]
+        share = (part.label == "1").mean() if len(part) else float("nan")
+        print(f"  {name:5s}: {len(part)} training rows (1: {(part.label == '1').sum()}, "
+              f"0: {(part.label == '0').sum()}, share of 1s {share:.0%}), "
+              f"proteins: {part['group_id'].nunique()}, split groups: {part['split_group'].nunique()}")
     print(res["uniprot_match"].value_counts().to_string())
     print("\nMissing rate in training rows, by label (should be close between 0 and 1):")
     for col in [c for c in res.columns if c.startswith("missing_")]:

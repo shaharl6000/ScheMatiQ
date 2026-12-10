@@ -256,3 +256,55 @@ def test_require_columns_exits_when_a_label_column_is_missing():
     with pytest.raises(SystemExit) as e:
         bnp.require_columns(full.drop(columns=["Nes Verdict"]))
     assert "Nes Verdict" in str(e.value)
+
+
+def test_split_groups_join_proteins_of_one_mmseqs_cluster():
+    res = pd.DataFrame({"group_id": ["P1", "Q9", "P5"], "cluster_id": ["P1", "P1", "P5"],
+                        "nes_peptide": ["LQLPPLERLTL", "MKKLSELLGL", "AAAAAAAAAA"]})
+    bnp.add_split_groups(res)
+    g = res["split_group"].tolist()
+    assert g[0] == g[1] != g[2]
+
+
+def test_split_groups_join_similar_nes_peptides_of_different_proteins():
+    res = pd.DataFrame({"group_id": ["P1", "P2"], "cluster_id": ["P1", "P2"],
+                        "nes_peptide": ["LQLPPLERLTL", "LQLPPLERLTI"]})
+    bnp.add_split_groups(res)
+    assert res["split_group"].nunique() == 1
+
+
+def _split_table(n_groups=40, seed=0):
+    rows = []
+    for k in range(n_groups):
+        for j in range(1 + k % 3):  # groups of 1-3 rows
+            rows.append({"split_group": f"S{k}", "group_id": f"P{k}",
+                         "label": "1" if (k + j) % 3 else "0", "use_for_training": True})
+        rows.append({"split_group": f"S{k}", "group_id": f"P{k}", "label": "", "use_for_training": False})
+    for k in range(10):  # groups with no training rows
+        rows.append({"split_group": f"U{k}", "group_id": f"U{k}", "label": "", "use_for_training": False})
+    return pd.DataFrame(rows)
+
+
+def test_assign_split_keeps_each_group_on_one_side():
+    res = _split_table()
+    bnp.assign_split(res, 0.2, seed=1)
+    assert set(res["split"]) == {"train", "test"}
+    assert (res.groupby("split_group")["split"].nunique() == 1).all()
+
+
+def test_assign_split_holds_out_about_test_frac_with_the_same_label_share():
+    res = _split_table(n_groups=200)
+    bnp.assign_split(res, 0.2, seed=3)
+    t = res[res["use_for_training"]]
+    test = t[t["split"] == "test"]
+    assert abs(len(test) / len(t) - 0.2) < 0.03
+    assert abs((test.label == "1").mean() - (t.label == "1").mean()) < 0.05
+
+
+def test_assign_split_is_fixed_by_the_seed():
+    a, b, c = _split_table(), _split_table(), _split_table()
+    bnp.assign_split(a, 0.2, seed=7)
+    bnp.assign_split(b, 0.2, seed=7)
+    bnp.assign_split(c, 0.2, seed=8)
+    assert a["split"].tolist() == b["split"].tolist()
+    assert a["split"].tolist() != c["split"].tolist()

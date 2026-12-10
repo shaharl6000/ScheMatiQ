@@ -16,7 +16,15 @@ python backend/scripts/nes_dataset/build_nes_predictor_table.py <ScheMatiQ table
 
 `--offline` uses only `nes_predictor_cache.json` beside the input table (UniProt answers from earlier runs);
 leave it out for a table with proteins that are not in the cache yet. Without `--mmseqs`, `cluster_id` falls
-back to the accession; `split_group`, the column to split train / test by, does not depend on it.
+back to the accession, and homologs from different species are no longer kept together.
+
+**Train / test.** `split_group` joins the rows of one protein, of one MMseqs2 cluster (orthologs, paralogs),
+and rows whose NES peptides are at least 70% identical. `split` is the fixed held-out set: whole split groups
+go to `test` until it holds about `--test-frac` (default 0.2) of the training rows, with the same share of 1s
+as train; `--seed` (default 0) fixes which. So no protein, homolog or near-identical NES of a test row is in
+train. Fit and tune only on `split == "train"` (cross-validate there grouped by `split_group`), and score
+`test` once at the end. On the 2026-12-09 table: 404 train rows (286 / 118) and 100 test rows (71 / 29),
+largest split group 10 rows.
 
 Labels, dedupe (one row per NES, a negative that is the positive NES mutated is dropped) and which ScheMatiQ
 columns are kept are all in this script's docstring.
