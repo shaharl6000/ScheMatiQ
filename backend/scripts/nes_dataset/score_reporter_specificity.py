@@ -66,7 +66,8 @@ def accessibility_for(frame: pd.DataFrame, acc: pd.DataFrame | None) -> pd.DataF
 
 
 def features(frame: pd.DataFrame, acc: pd.DataFrame | None,
-             scorer: PublishedScorer | None = None) -> np.ndarray:
+             scorer: PublishedScorer | None = None, anchor: bool = False,
+             anchor_profiles: Path | None = None) -> np.ndarray:
     """The model's feature matrix for any frame of segments, with or without the AlphaFold block and
     the published-predictor block.
 
@@ -79,6 +80,11 @@ def features(frame: pd.DataFrame, acc: pd.DataFrame | None,
         f = pd.concat([f, a], axis=1)
     if scorer is not None:
         f = pd.concat([f, scorer.score_frame(frame.reset_index(drop=True))], axis=1)
+    if anchor:
+        from nes_anchor_features import anchor_features
+        a = anchor_features(frame.reset_index(drop=True), profile_path=anchor_profiles)
+        a = a.drop(columns=[c for c in a.columns if c.startswith("prov_")])
+        f = pd.concat([f, a], axis=1)
     return f.to_numpy(dtype=float)
 
 
@@ -118,6 +124,10 @@ def main():
                          "optimised on confirmed NESs from the same literature as our table, so it can "
                          "carry database membership; NES_profiles.txt, the pure assay matrix, is the "
                          "control that cannot")
+    ap.add_argument("--anchor", action="store_true",
+                    help="add the anchored positional block of nes_anchor_features.py")
+    ap.add_argument("--anchor-profiles", type=Path,
+                    help="which NESmapper matrix --anchor anchors on (default the assay-only one)")
     ap.add_argument("--out", type=Path, help="write every carrier window with its score here")
     args = ap.parse_args()
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -145,7 +155,7 @@ def main():
         scorer = PublishedScorer(NESmapper(load_nesmapper_profiles(args.published_profiles)))
     else:
         scorer = None
-    Xtr = features(tr, acc_t, scorer)
+    Xtr = features(tr, acc_t, scorer, args.anchor, args.anchor_profiles)
     ytr = (tr.label == "1").astype(int).to_numpy()
     tnt.MODEL = args.model
     model = tnt._model()
@@ -153,10 +163,11 @@ def main():
     print(f"fitted on {len(tr)} train rows (1: {ytr.sum()}, 0: {(1 - ytr).sum()}), "
           f"{Xtr.shape[1]} features"
           + (" including the AlphaFold block" if acc_t is not None else "")
-          + (" and the published-predictor block" if scorer is not None else ""))
+          + (" and the published-predictor block" if scorer is not None else "")
+          + (" and the anchored positional block" if args.anchor else ""))
 
     te_pos = te[te.label == "1"]
-    s_pos = model.predict_proba(features(te_pos, acc_t, scorer))[:, 1]
+    s_pos = model.predict_proba(features(te_pos, acc_t, scorer, args.anchor, args.anchor_profiles))[:, 1]
     print(f"held-out positives scored: {len(s_pos)}  "
           f"(median {np.median(s_pos):.3f}, range {s_pos.min():.3f}-{s_pos.max():.3f})")
 
@@ -168,7 +179,7 @@ def main():
         names[acc] = c.get("prov_reporter", acc)
         frames.append(all_windows(seq, acc, c.get("Organism", ""), lengths, args.stride))
     W = pd.concat(frames, ignore_index=True)
-    Xw = features(W, acc_w, scorer)
+    Xw = features(W, acc_w, scorer, args.anchor, args.anchor_profiles)
     if acc_w is not None:
         base_n = tnt.build_features(W.head(1)).shape[1]
         acc_n = len([c for c in tnt.ACCESSIBILITY_COLS if acc_w is not None and c in acc_w.columns])

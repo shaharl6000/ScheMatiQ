@@ -284,6 +284,9 @@ def main():
     ap.add_argument("--esm", type=Path, help="<table>_esm_<model>.npz, for question 4's full block")
     ap.add_argument("--accessibility", type=Path,
                     help="<table>_accessibility.csv, for question 4's full block")
+    ap.add_argument("--anchor", action="store_true",
+                    help="question 4 also prices the anchored positional blocks of "
+                         "nes_anchor_features.py, each on its own and on top of the full block")
     args = ap.parse_args()
 
     df = pd.read_csv(args.table, dtype=str).fillna("")
@@ -424,6 +427,18 @@ def question_four(args, df, t, ts, ys, y, S, Ss, seen, held, folds):
                                        axis=1),
             "base + both": pd.concat([feat, pub], axis=1),
         }
+        anc_all = None
+        if args.anchor:
+            from nes_anchor_features import BLOCKS, anchor_features
+            anc_all = anchor_features(t, profile_path=args.profiles)
+            anc = anc_all[seen]
+            drop = [c for c in anc.columns if c.startswith("prov_")]
+            for name in BLOCKS:
+                cols = [c for c in anchor_features(ts.head(1), profile_path=args.profiles,
+                                                   blocks=(name,)).columns if c not in drop]
+                sets[f"base + anchor: {name} only"] = pd.concat([feat, anc[cols]], axis=1)
+            sets["base + anchor (all blocks)"] = pd.concat([feat, anc.drop(columns=drop)], axis=1)
+
         full_all = full_block(df, t, build_features(t), args)
         if full_all is not None:
             full = full_all[seen]
@@ -431,6 +446,12 @@ def question_four(args, df, t, ts, ys, y, S, Ss, seen, held, folds):
             sets["full + NESmapper"] = pd.concat(
                 [full, pub[[c for c in pub.columns if c.startswith("nm_")]]], axis=1)
             sets["full + both"] = pd.concat([full, pub], axis=1)
+            if anc_all is not None:
+                a = anc_all[seen].drop(columns=[c for c in anc_all.columns
+                                                if c.startswith("prov_")])
+                sets["full + anchor"] = pd.concat([full, a], axis=1)
+                sets["full + anchor + NESmapper"] = pd.concat(
+                    [full, a, pub[[c for c in pub.columns if c.startswith("nm_")]]], axis=1)
         print(f"   pooled out-of-fold AUC, mean ± sd over {args.repeats} fold assignments, model "
               f"{args.model}\n")
         print(f"   {'block':<34}{'dim':>5}{'out-of-fold':>18}{'paired gain over base':>24}")
@@ -481,6 +502,9 @@ def question_four(args, df, t, ts, ys, y, S, Ss, seen, held, folds):
             test_sets["full + NESmapper"] = pd.concat(
                 [full_all, pub_all[[c for c in pub_all.columns if c.startswith("nm_")]]], axis=1)
             test_sets["full + both"] = pd.concat([full_all, pub_all], axis=1)
+            if anc_all is not None:
+                a = anc_all.drop(columns=[c for c in anc_all.columns if c.startswith("prov_")])
+                test_sets["full + anchor"] = pd.concat([full_all, a], axis=1)
         for label, X in test_sets.items():
             Xv = X.to_numpy(dtype=float)
             m = train_nes_tree._model().fit(Xv[seen], y[seen])

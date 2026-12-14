@@ -751,7 +751,7 @@ fold. Pooled out-of-fold over the 517 train rows, 5 independent fold assignments
 | both tools, every score (20) | 0.659 ± 0.008 |
 
 **Four numbers from a 2014 Perl script, reweighted on our rows, reach 0.692 ± 0.002** - what our 439
-column block reaches (0.699 ± 0.021), at a spread ten times smaller. Hold that thought until section 4b
+column block reaches (0.699 ± 0.021), at a spread ten times smaller. Hold that thought until subsection 6
 below.
 
 ### 3. Refitted on our data, by the authors' own procedure
@@ -836,7 +836,52 @@ matrix that never saw an NES database is worth +0.007 ± 0.005 on the full block
 on carrier specificity. **Do not adopt the published scores as features on the strength of the 0.736.**
 Any number quoted from the trained profiles has to carry this paragraph with it.
 
-### 4b. The one result here that stands on its own
+### 5. How much of our data is new, relative to what they trained on
+
+```
+curl -o nesbase_db.html https://services.healthtech.dtu.dk/datasets/NESbase-1.0/db.html
+python backend/scripts/nes_dataset/nes_training_overlap.py <predictor table CSV> \
+    --nesbase nesbase_db.html --nesdb <nesdb_entries.json> --ignore-accession
+```
+
+The leak argument above rests on a claim about overlap, so the overlap is worth measuring rather than
+asserting. **ValidNESs itself could not be obtained** - validness.ym.edu.tw does not answer, the Wregex
+training FASTAs named in the headers of the shipped PSSMs (`ValidNES-DUBs-Ligases.fasta`, 410 input
+motifs, and the rest) are in neither the repository nor the live server, and NESmapper's twelve
+supplementary files turn out to be eleven figures and a copy of the program. Two reachable proxies
+bracket it: **NESbase 1.0** (57 annotated NESs over 54 proteins, and ValidNESs states its entries "were
+directly imported from NESbase"), and **NESdb** (238 NESs over 192 proteins, already in this project's
+cache - a contemporaneous sibling of ValidNESs, which held 221 proteins).
+
+Matching a row to a reference NES of the same protein on an identical ungapped stretch of 8 residues -
+`compare_with_nesdb_regex_merged.py`'s criterion, where a shifted boundary is fine and a different
+peptide is not:
+
+| | positives | negatives | all rows |
+|---|---|---|---|
+| the protein is in a reference at all | 59.1% | 54.1% | 57.6% |
+| **the NES itself is in a reference** | **31.5%** | **3.6%** | 22.9% |
+| ...or in one on another protein | 43.6% | 4.6% | 31.5% |
+
+Two things come out of it, pointing opposite ways.
+
+**The data really is largely new: 68% of our positive rows are NESs neither reference holds** (300 of
+438), even though 59% of their proteins are known. Extraction is finding segments in papers these
+databases did not record, which is the thing the corpus was built to do.
+
+**And the asymmetry is exactly the leak.** Membership separates our labels by +27.9 points - 31.5% of
+positives against 3.6% of negatives - because a curated database records *validated* NESs and our
+negatives are segments that were tested and failed. **The bare indicator "is this NES in a curated
+database", used as a predictor on its own, scores ROC AUC 0.640 on these rows** - which is the
+neighbourhood of NESmapper's own published 0.671, and far above the +0.007 its assay-only matrix is
+worth. That is the mechanism, with a number on it. Both figures are LOWER bounds, since the real
+training sets are larger than either proxy.
+
+Tests: `backend/tests/test_nes_training_overlap.py` - the NESbase record layout (all sequence rows, then
+all annotation rows, each with a running position that has to come off before the two are aligned),
+TrEMBL and GenBank citations, and what counts as the same NES.
+
+### 6. The one result here that stands on its own
 
 The recalibration of section 2 does not depend on any of this being settled, and it is the finding worth
 keeping: **NESmapper's four class scores, read in protein and reweighted on our training folds, reach
@@ -849,10 +894,103 @@ from tested mutants (85% of abolished-export mutants lose the consensus fit) and
 clustering (the dominant structure in our features is peptide length). A 2014 activity matrix encodes
 *which position* a residue sits at; `aa_L` does not.
 
+**The obvious next move was tried and failed - see 5h.** Anchoring our own features on the frame that
+matrix picks buys +0.003 to +0.006, and the diagnostic there says why: the frame is well determined
+(two different matrices agree on the window for 87.2% of rows) but the negatives have it too (all four
+Phi pockets filled in 46.0% of them against 55.4% of positives). So whatever those four columns are
+doing, it is not simply "the residues are in the right places", and this paragraph should be read as a
+question still open rather than as a direction already validated.
+
 Tests: `backend/tests/test_published_nes_predictors.py` - the template identities, the numpy scan against
 the transcribed loop, the strict-versus-inclusive spacer threshold, the constant charge term, Wregex's
 score formula by hand, every PSSM against its regex's group count, both fitters, and the cached
 `PublishedScorer` against the uncached methods cell for cell.
+
+## 5h. Positional features anchored on the clean assay matrix - built, measured, NOT adopted
+
+```
+python backend/scripts/nes_dataset/nes_anchor_features.py <predictor table CSV> [--profiles ...]
+python backend/scripts/nes_dataset/train_nes_tree.py <table> ... --anchor
+python backend/scripts/nes_dataset/benchmark_published_predictors.py <table> ... --anchor
+python backend/scripts/nes_dataset/score_reporter_specificity.py <table> --carriers ... --anchor
+```
+
+Section 5g ended on a conclusion with an obvious next move. Four NESmapper class scores reach
+0.692 ± 0.002 where our 439 columns reach 0.699 ± 0.021, and what the matrix has that we do not is a
+**register** - a 14-residue frame with the Phi pockets at fixed offsets. So: let NESmapper's matrix pick
+the frame, and put our own features into it. Use the **assay-only** matrix (`NES_profiles.txt`), never
+the program's default, so the anchor carries none of the database membership 5g measured; the anchor
+reads no label, so it may be computed for a held-out row as freely as for a training one.
+
+Four blocks, each priceable on its own: `cells` (14 - the chosen window's own profile values, NESmapper's
+sum taken apart, so a window that is mildly wrong everywhere can be told from one that is badly wrong at
+one pocket), `phi` (84 - one-hot of the residue in each of the four pockets of the winning class),
+`chem` (42 - hydropathy, volume and charge at each frame position) and `frame` (10 - which class won,
+where it sits, the spacer penalty, the margin over the runner-up).
+
+**It does not work, on any reading of the data.** Pooled out-of-fold over the 517 train rows, 5
+independent fold assignments, xgb:
+
+| block | dim | out-of-fold | paired gain |
+|---|---|---|---|
+| base (sequence + position) | 47 | 0.600 ± 0.012 | |
+| base + anchor: `cells` only | 61 | 0.603 ± 0.011 | +0.003 ± 0.006 |
+| base + anchor: `phi` only | 131 | 0.607 ± 0.014 | +0.006 ± 0.006 |
+| base + anchor: `chem` only | 89 | 0.582 ± 0.013 | **-0.018 ± 0.004** |
+| base + anchor: `frame` only | 56 | 0.605 ± 0.015 | +0.004 ± 0.009 |
+| base + anchor (all blocks) | 196 | 0.583 ± 0.015 | **-0.017 ± 0.011** |
+| full (base + AAindex + ESM + accessibility) | 439 | 0.700 ± 0.019 | |
+| full + anchor | 588 | 0.698 ± 0.022 | -0.003 ± 0.006 |
+
+Carrier specificity goes the same way - at the threshold admitting 80% of held-out real NESs, carrier
+windows called NES rise **27.5% -> 34.9%** with the block added to the accessibility model.
+
+**Width is not the explanation, and that is what makes this interesting.** `cells` is 14 columns, the
+same shape as the 16 accessibility columns that bought +0.046, and it buys +0.003. So the block is not
+failing because 517 rows cannot carry it.
+
+**Nor is the anchor unreliable.** Two independent checks: the assay-only and the database-trained
+matrices pick the same window start for **87.2%** of rows (and the same class for 77.8%), and the margin
+between the best class and the second best has a median of 4.0, under 1.0 for only 7.5% of rows. The
+frame is a well-determined thing.
+
+**The reason is that the negatives have the frame too.** All four Phi pockets come back filled by a
+hydrophobic in **55.4% of positives and 46.0% of negatives** - a nine-point gap. Our negatives are
+segments a paper put in the assay because they looked like NESs, so "the most NES-like frame in this
+segment" lands on a plausible four-pocket motif in both classes. The register is real; *which residue
+sits in which pocket* is not what separates a working NES from a tested one that failed. That is the
+same sensitive-not-specific result as 4c and 5f, now shown to survive being made positional.
+
+**Including where it should have worked.** Section 4b's positional gain was on multi-substitution
+mutants, so the same blocks were measured on the variant rows, which is the task that compares a segment
+against its own wild type:
+
+| block | all 886 variants | the 454 with >=2 substitutions |
+|---|---|---|
+| base features (47) | 0.743 ± 0.014 | 0.700 ± 0.015 |
+| base + anchor: `cells` | -0.003 ± 0.007 | +0.001 ± 0.005 |
+| base + anchor: `phi` one-hot | +0.001 ± 0.010 | +0.001 ± 0.003 |
+| base + anchor (all) | -0.013 ± 0.010 | +0.002 ± 0.002 |
+| `phi` one-hot ALONE | 0.585 ± 0.005 | 0.604 ± 0.017 |
+
+Nothing, on either slice.
+
+**The tension with 4b, stated rather than smoothed over.** Section 4b reported one-hot at the Phi
+positions at 0.714 ± 0.021 against 0.682 ± 0.023 for the hand-made features on its >=2 slice - the Phi
+representation *ahead*. Here the same idea is far behind (0.604 against 0.700). Three things differ and
+the comparison cannot separate them: 4b anchored on the consensus regex fit of
+`nes_positional_features.py` rather than on NESmapper's matrix, 4b measured the Phi one-hot as a
+standalone representation on a 268-row slice of an older table where this is a 454-row slice, and 4b's
+gain came with ESM-2 supplying a further +0.044 on top of the anchor. What this section establishes is
+narrower and is the part that bears on building a predictor: **anchoring on the published assay matrix
+does not add to our features, on the table rows or on the mutants.**
+
+Kept, not deleted: `--anchor` on `train_nes_tree.py` and `score_reporter_specificity.py`,
+`--anchor-profiles` to swap the matrix, and the blocks switchable in `anchor_features`, so the
+measurement can be repeated rather than rediscovered. Tests:
+`backend/tests/test_nes_anchor_features.py` - the templates read from the profile file, the four Phi
+pockets derived from them, and the identity that pins the frame (the 14 cell values plus the spacer
+penalty plus the standard score must equal NESmapper's own score for that window).
 
 ## 6. Checks
 
