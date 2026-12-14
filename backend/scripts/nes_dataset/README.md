@@ -228,6 +228,32 @@ per-fold sd of 0.03-0.11. The features are not too coarse (median 16 of 36 diffe
 mutant, none identical); they are **position-agnostic**, and they move as much for a mutation that
 abolished export (median 15) as for one with no effect (median 16).
 
+**Re-measured 2026-12-14 under the adopted config, and it is worse.** The question was whether `--model
+ens` (section 5e) and the accessibility block (5f) change the verdict. Variants rebuilt against the merged
+12-13 v2 table come to 886 rows (636 label 0, 250 label 1; 763 trainable with `--widen 3`, 664 without),
+nearly twice the 525 measured above. Trained with
+`--aaindex --esm --accessibility --model ens --variants`, scored on the same 517 train / 117 test rows:
+
+| model | variants | CV table alone | CV + variants | test alone | test + variants |
+|---|---|---|---|---|---|
+| ens | `--widen 3` (763) | 0.644 | 0.580 | 0.641 | 0.592 |
+| ens | `--widen 0` (664) | 0.644 | 0.585 | 0.641 | 0.590 |
+| xgb | `--widen 3` (763) | 0.599 | 0.573 | 0.603 | 0.598 |
+| xgb | `--widen 0` (664) | 0.599 | 0.578 | 0.603 | 0.621 |
+
+The ensemble lifts the baseline (0.599 -> 0.644) and takes nothing off the penalty: four runs out of four
+lose by 0.03-0.06 out-of-fold. **Read one limit with these numbers**: the comparison runs on the 47 base
+features alone - `train_nes_tree.py` sets `Xr = feat.values`, because an extra row has no AAindex, ESM or
+accessibility value, so the accessibility half of the question is still open and would need those three
+files built for the variant rows and a `train_nes_tree.py` that accepts blocks for extra rows. Note also
+that a mutant's accessibility can only be read off its parent's structure, which makes it constant within
+a parent-mutant pair - the one place the pair is supposed to differ.
+
+Running `--model ens` with importances needed a fix first: `_Vote` was a plain class, and sklearn >= 1.7
+raises `'_Vote' object has no attribute '__sklearn_tags__'` inside `permutation_importance`. It now
+inherits `ClassifierMixin, BaseEstimator`, keeps its `__init__` arguments under their own names and sets
+`classes_` in `fit`.
+
 Two attempts to fix that, both kept here because the negative results are worth not repeating:
 
 - `nes_positional_features.py` fits the consensus Phi1-X(1-3)-Phi2-X(1-3)-Phi3-X(1-2)-Phi4 to the window
@@ -991,6 +1017,251 @@ measurement can be repeated rather than rediscovered. Tests:
 `backend/tests/test_nes_anchor_features.py` - the templates read from the profile file, the four Phi
 pockets derived from them, and the identity that pins the frame (the 14 cell values plus the spacer
 penalty plus the standard score must equal NESmapper's own score for that window).
+
+## 5i. Markov models - the chain re-derives composition, the HMM does not
+
+Two models in the same family, with opposite results. The point of keeping both is that the difference
+between them is the whole lesson: what matters is not that the model is Markov, it is whether it keeps
+the position.
+
+### The chain - tested, not kept
+
+A homogeneous k-th order chain over the peptide, scored as `log P(fg) - log P(bg)`, the foreground fitted
+to the positive peptides of the training folds and the background either to those folds' whole protein
+sequences or to their label-0 peptides. Over 5 independent fold assignments:
+
+| | alone | added to the base features (0.595 +/-.020) |
+|---|---|---|
+| order 0 (= composition), bg = protein | 0.585 +/-.002 | -0.001 |
+| order 1, bg = protein | 0.601 +/-.007 | +0.006 |
+| order 2, bg = protein | 0.567 +/-.011 | |
+| order 0 (= composition), bg = negatives | 0.617 +/-.009 | -0.003 |
+| order 1, bg = negatives | 0.549 +/-.015 | -0.002 |
+| order 2, bg = negatives | 0.507 +/-.017 | |
+
+One number alone matches the whole 36-feature block, which is one more demonstration that this task is
+being solved by composition - but **the transitions themselves add nothing**. Order 1 gains only against
+the broad protein null and collapses against the measured negatives, which is a counting problem: a
+first-order chain has 400 parameters, and the 368 positive peptides a training fold can use hold 4320
+transitions (~11 each) against the 149 negatives' 1618 (~4 each). Order 2 is 8000 parameters and lands
+back at chance, 0.507 +/-.017 against the negatives. A homogeneous
+chain is also **position-blind by construction** - it is a composition model with dipeptide corrections -
+and position is where everything measured in 4b says the signal is. Do not re-run it.
+
+### The HMM - `nes_hmm.py`
+
+The consensus itself as the state graph, which is the Markov model that does keep the position:
+
+```
+N* - Phi1 - X(1-3) - Phi2 - X(1-3) - Phi3 - X(1-3) - Phi4 - C*
+```
+
+the same `(a, b, c)` grid `PATTERNS` enumerates, with the spacers as insert states and free background
+extension at either end. Fifteen states, eight emission distributions (four Phi pockets, three spacer
+regions tied across their one to three positions, and one background shared by both flanks and **never
+re-estimated**, which is what keeps the score a log-odds against a real null). Fitted by Baum-Welch on the
+positive peptides of the training folds only, initialised towards LIVFMWC so EM refines the consensus
+rather than hunting a permutation of the states - and so the fit is deterministic.
+
+```
+python backend/scripts/nes_dataset/nes_hmm.py <predictor table CSV> [--repeats 5] [--out <scores CSV>]
+python backend/scripts/nes_dataset/nes_hmm.py <table> --windows <windows CSV> --window-out <CSV>
+```
+
+**What it learned, which is a result on its own.** All four pockets came out dominated by leucine
+(Phi1 L 0.57, Phi2 L 0.51, Phi3 L 0.66, Phi4 L 0.54) with I, V, F, M behind it - the Phi set, recovered
+from our rows and not put in. The spacers converged on `Phi-X(3)-Phi-X(2)-Phi-X(1)-Phi`: region 2 is
+almost always exactly 2 (sp2_2 = 0.93, sp2_3 = 0.10) and region 3 almost always 1 (sp3_2 = 0.15), so the
+tight spacer is **last** - the canonical forward class-1a arrangement, learned rather than assumed.
+
+**The score beats composition, which nothing else here has done standalone.** All three fitted per fold
+against the identical protein background, same folds, 5 fold assignments:
+
+| standalone score | out-of-fold AUC |
+|---|---|
+| chain order 0 (= composition) | 0.585 +/-.002 |
+| chain order 1 | 0.601 +/-.007 |
+| **HMM log-odds** | **0.652** +/-.004 |
+
+So the positional structure is worth **+0.067 over composition** and +0.051 over the dipeptide chain, as
+one number with no classifier around it - above the base feature block's own 0.595 +/-.020. Baselines on
+the same rows, for scale: peptide length 0.573, leucine count 0.567, whether the regex consensus fits at
+all 0.527, mean hydropathy 0.428. On the **held-out test split, scored once: 0.620** (117 rows).
+
+Summing over placements (`best_path=False`) gives 0.654 +/-.004, the same number: on a motif this sharp
+the alternative placements contribute nothing, so which of the two is used does not matter here.
+
+**It aligns the rows the regex cannot.** Viterbi placed the four pockets in **96.1%** of the table's rows
+against the regex consensus's **75.6%** (99.1% against 77.8% on the test split). That was the stated
+reason for building it - 4b's finding that the consensus fits 76% of table rows but only 16% of the
+tested mutants, because the standard experiment alanine-scans exactly those positions.
+
+**But the alignment is not where the value is.** Reading the slots off the Viterbi path - the same
+columns as `nes_positional_features.py`, under an `hmm_` prefix, with no NO_MATCH state - *hurts*:
+
+| feature block | out-of-fold AUC |
+|---|---|
+| base features | 0.595 +/-.020 |
+| base + regex consensus | 0.599 +/-.012 |
+| **base + HMM log-odds** | **0.602** +/-.020 |
+| base + HMM Viterbi features | 0.582 +/-.017 |
+| base + both consensuses | 0.595 +/-.019 |
+| HMM Viterbi features alone | 0.563 +/-.009 |
+
++0.007 as an added column, inside the spread - the same wall every other representation has hit. The
+likelihood is worth something; re-describing the slots it aligned is not.
+
+**This lands on 5h's conclusion from the other side, which is what makes it worth trusting.** Section 5h
+took its register from NESmapper's assay matrix and found `base + anchor (all blocks)` at 0.583 ± 0.015
+against a 47-column base of 0.600 ± 0.012. Here the register is *fitted on our own positives* rather than
+read off a published matrix, and `base + HMM Viterbi features` comes out at 0.582 ± 0.017 against a base
+of 0.595 ± 0.020 - the same number, the same sign, from an anchor that shares nothing with that one. Two
+independent ways of placing the four pockets, both of them well determined (87.2% agreement between the
+two matrices there, 96.1% of rows aligned here), and describing what sits in the pockets hurts either
+way. 5h's sentence stands as written: *the register is real; which residue sits in which pocket is not
+what separates a working NES from a tested one that failed.*
+
+What 5i adds to it is where the signal did turn out to be. Not in the register's contents but in the
+**graded likelihood of the whole motif** - one number, 0.652 ± 0.004, above every standalone
+representation 5h measured (`phi` one-hot alone, 0.585 ± 0.005) and above the base block itself. It
+survives as a standalone score and is then absorbed to +0.007 when added to features that already
+measure composition and Phi spacing, which is the honest reading of why both results are true at once.
+
+### On the Kirli set it is the first model above chance where it counts
+
+Same eval set (`kirli_eval_merged_2026-12-13.csv`), same script, against the tree model's window scores
+as they stand on disk:
+
+| aggregate | tree model | HMM |
+|---|---|---|
+| max | 0.656 | 0.617 |
+| top5_mean | 0.667 | 0.617 |
+| **max_minus_median** | 0.568 | **0.680** |
+| max_z | 0.502 | 0.617 |
+
+and within length quartiles, on `max_minus_median` - the number section 4 says to believe:
+
+| quartile | tree model | HMM |
+|---|---|---|
+| 58-229 aa | 0.511 | 0.595 |
+| 230-394 aa | 0.483 | 0.549 |
+| 395-640 aa | 0.501 | 0.636 |
+| 644-2799 aa | 0.520 | 0.629 |
+
+The tree model sits at chance in every quartile and gets its 0.667 from length and composition; the HMM
+is **above chance in all four**. Neither clears the 0.757 composition bar on `max` or `top5_mean`, and the
+HMM structurally cannot: its flanks emit the background distribution itself, their length is geometric
+with a fixed parameter, and `_null` takes that parameter back out, so the score is deliberately neutral to
+both window length and composition (`test_the_score_does_not_move_when_the_window_is_padded` asserts the
+padding invariance to 1e-9). It is measuring a different thing - whether a protein holds a standout
+segment - and on the de-confounded question it is the first thing in this project that works. 1.78 million
+windows score in 24 seconds.
+
+It is also **NetNES's own model class** (la Cour et al. 2004), the one published predictor missing from
+5g because its weights were never released - except that this one is fitted on our rows, so unlike
+NESmapper and Wregex its score carries no training-set overlap with them.
+
+Tests: `backend/tests/test_nes_hmm.py`. The central one plants a known motif in filler and asks the
+fitted model for it back - its emissions, its spacer lengths, and the alignment Viterbi puts on a
+held-out sequence - because a likelihood model is easy to write and hard to trust.
+
+**Next, and not done here:** the two models disagree about which proteins rank high, so adding
+`hmm_score` as a column to `score_windows.py` and re-running the protein level is the test that would say
+whether they combine. On the table task it is worth +0.007, so expect little there.
+
+## 5i. Why the model stalls at 0.70 while extraction keeps finding new data
+
+```
+python backend/scripts/nes_dataset/why_the_model_stalls.py <predictor table CSV> \
+    [--aaindex ...] [--esm ...] [--accessibility ...] [--repeats 5]
+```
+
+Section 5g.5 found that 68% of our positive rows are NESs no curated database holds, and section 0 found
+that 26% more labelled rows moved the protein-level score by -0.006. Put together those are a puzzle: the
+corpus is genuinely growing and the model is not. Three explanations make different predictions, so this
+script tells them apart rather than arguing about them.
+
+### It is not that there are too few rows
+
+Split groups sampled down, folds rebuilt inside each sample, 5 fold assignments per point, on the full
+439-column block:
+
+| share of split groups | rows | out-of-fold AUC |
+|---|---|---|
+| 25% | 125 | 0.637 ± 0.057 |
+| 50% | 249 | 0.659 ± 0.054 |
+| 75% | 387 | 0.694 ± 0.015 |
+| 100% | 517 | 0.700 ± 0.019 |
+
+The curve climbs and then flattens: the last step added 130 rows (+34%) for **+0.007**, about +0.005 AUC
+per 100 rows at the right-hand end, against roughly +0.018 to +0.025 per 100 rows over the first two
+steps. Read the small-sample points with their spreads (±0.05) rather than as precise values; what the
+shape says is that the marginal row is worth about a quarter of what it was worth at 250 rows. Getting to
+0.75 this way needs something on the order of a thousand more rows of the same kind, and section 0's
+measured +26% -> -0.006 is the same statement from the other direction.
+
+### It is not that the features cannot see an NES
+
+Positives held fixed, the fold assignment held fixed, and the negatives swapped for the same number of
+**ordinary windows of the same proteins** - drawn at the positives' own lengths, avoiding every annotated
+segment, so nobody tested them and almost none can be a functional NES. Sequence + position features
+only (47 columns), because arbitrary windows have no AAindex, ESM or AlphaFold columns; these two rows
+are comparable with each other and not with the 439-column figures elsewhere.
+
+| the negatives are... | out-of-fold AUC | false calls at 80% recall |
+|---|---|---|
+| the tested-and-failed segments (**the real task**) | 0.599 ± 0.013 | 66.7% |
+| ordinary windows of the same proteins | **0.942 ± 0.010** | 7.5% |
+
+**A gap of +0.343 on identical features.** The hand-made block is not blind to what an NES looks like -
+given an ordinary window it is nearly perfect. What it cannot do is tell a working NES from a segment a
+paper thought was worth putting in the assay. Those are two different problems, and the table measures
+only the second.
+
+### What the table is actually asking
+
+That is the answer, and it is a property of how the corpus is built rather than a defect in it. A
+negative in this table is a segment someone selected **because it looked like an NES** - the right
+length, the hydrophobic spacing, often an alanine scan of a real one. So "proven NES versus
+tested-and-failed" is a near-miss discrimination by construction, and the easy half of the problem, which
+is most of a proteome scan, has already been solved by features that existed on day one.
+
+It also explains the rest of this file in one sentence each: why accessibility helps (5f - it is a
+between-protein feature, and the between-protein part is the easy half), why the published motif tools
+only appeared to help (5g - a database-membership signal separates validated NESs from tested failures
+exactly), why anchoring on a motif frame fails (5h - 46% of the negatives fill all four Phi pockets too),
+and why clustering finds length (5c).
+
+### And why the new rows do not land where the shortage is
+
+| | positives | negatives |
+|---|---|---|
+| rows | 368 | 149 |
+| distinct proteins | 291 | 99 |
+| distinct split groups | 221 | 86 |
+| distinct source documents | 258 | 87 |
+
+Papers report what worked. **Extraction therefore returns positives**, and the merge was 72% positive
+too, so a corpus that grows grows on the side that was never the constraint. The negative class is
+learned from 86 independent groups and 87 papers, and the ten papers contributing the most negatives
+account for 28% of them.
+
+What it is **not**: label noise. No row is flagged as overlapping a segment with the opposite label, only
+3 peptides carry both labels anywhere in the table (6 rows), and exactly 1 negative is a positive of the
+same protein with 3 or fewer substitutions. The ceiling is not contradiction.
+
+### The caution this puts on the 0.942
+
+A balanced AUC flatters a scan. At the threshold admitting 80% of positives, the easy task still calls
+**7.5%** of ordinary windows an NES - and one real NES sits in roughly 540 windows of a real protein, so
+that is about **51 false calls for each true one**, the same order as the carrier-window figures of 5f.
+So even the half of the problem that looks solved is not solved to the standard a proteome scan needs.
+Both halves are open; they are just open for different reasons, and only one of them is short of data.
+
+Tests: `backend/tests/test_why_the_model_stalls.py` - the easy negatives must avoid every annotated
+segment of their protein (a random window that landed on a real NES would be a mislabelled positive and
+would quietly deflate the contrast this section rests on), take their lengths from the positives, and
+carry their protein's split group so the grouped folds still hold.
 
 ## 6. Checks
 
