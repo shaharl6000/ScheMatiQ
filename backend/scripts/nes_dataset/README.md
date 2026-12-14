@@ -4,7 +4,43 @@ Turns a ScheMatiQ NES table into a labelled training table, embeds each NES, and
 gives the label away. Everything about the NES comes from ScheMatiQ; from UniProt only the protein's
 accession and its sequence are taken.
 
-Run with the project venv (`.venv/Scripts/python`) from the repository root.
+Run with the project venv (`.venv/Scripts/python`) from the repository root. These are offline research
+scripts, so their extra dependencies are not in `backend/requirements.txt`: `pip install scikit-learn
+xgboost` (and `torch` + `transformers`, already there, for the ESM embeddings).
+
+## 0. Merging two exports
+
+Two extraction runs over much the same papers do not produce the same rows, so the union of two exports
+holds far more experiments than either. Run this before building the table:
+
+```
+python backend/scripts/nes_dataset/merge_nes_tables.py OLD.csv NEW.csv \
+    --prefer-labelled --out merged.csv
+```
+
+The dedupe key is one paper's statement about one segment of one protein (source document + protein +
+peptide, falling back to coordinates then observation unit). Cells are never blended: a merged row is a
+row one run really wrote. On a shared key the later table's row wins - except, with `--prefer-labelled`,
+when the later row carries **no** label and the earlier one does, since a cell the later run left empty is
+usually an extraction miss and taking its row would discard an experiment that was read correctly once.
+That exception itself has an exception: a later row whose `Source Of Nes Boundaries` names a prediction
+tool, or whose class is `Predicted only`, wins anyway, because such a segment may never enter training
+whatever the experiment showed.
+
+On the 12-09 and 12-10 exports (1574 and 1622 rows, 708 and 728 labelled): **2618 merged rows with 1153
+labelled (832 / 321)**, a 58% gain in labelled rows over either export. Only 555 keys were shared, and of
+the 265 keys labelled in both, 263 agreed - so a row only one run found is a missing experiment, not noise.
+`--prefer-labelled` rescues 18 labels plain "later wins" loses and refuses 9 on the prediction-tool rule.
+
+Two things it prints and does not fix. **Opposite labels**: 3 segments that one run calls a proven NES
+and the other calls proven not an NES - Huntingtin `IIISLARLPL`, PKC-zeta `GLGLQDFDLI`, and HTLV-1 bZIP
+`LLVEELVDGLLSL`, which prints twice because one export holds both a positive and a negative row for it.
+The later row wins, but one run misread the paper and only the paper settles it.
+**Nested peptides**: 130 pairs where one peptide contains the other - the same NES with different
+boundaries. Both rows survive; `add_split_groups` puts each pair in one split_group so they cannot
+straddle the split, but they do count twice in training.
+
+Tests: `backend/tests/test_merge_nes_tables.py`.
 
 ## 1. The table
 
@@ -19,7 +55,24 @@ leave it out for a table with proteins that are not in the cache yet. Without `-
 back to the accession, and homologs from different species are no longer kept together.
 
 **Train / test.** `split_group` joins the rows of one protein, of one MMseqs2 cluster (orthologs, paralogs),
-and rows whose NES peptides are at least 70% identical. `split` is the fixed held-out set: whole split groups
+rows whose NES peptides are at least 70% identical, and - since 2026-12-13 - rows whose **protein
+sequences** share an ungapped stretch of 20 residues at 90% identity (`--local-window`, `--local-identity`;
+0 switches it off). That fourth rule exists because the first three missed real homologs: MMseqs clusters
+at 30% identity over 80% coverage, so an ortholog whose alignment covers too little of either protein gets
+a singleton cluster, and the peptide rule only ever compares the annotated NESs to each other. On the
+merged table it found 263 qualifying protein pairs, 13 of them in different groups, and merged 13 groups
+(305 -> 297). What it caught: human **PBX1** `P40424` (test) and its Drosophila ortholog **Extradenticle**
+`P40427` (train), sharing a 95% identical 20-mer that an annotated NES sits on; two **HCV core proteins**
+from different isolates (`P27954`, `Q68865`) at 95% in different groups; fly **Cycle** and mouse **BMAL1**
+at 90%. Verify with `split_identity_check.py`, which reports the same criterion and counts hits that are
+harmless (inside one group), that cross a group, and that straddle the split.
+
+**How much it mattered:** almost nothing, which is the reassuring answer. Over 5 independent fold
+assignments, before -> after: simple features 0.660 +/-.006 -> 0.650 +/-.015, AAindex 0.626 -> 0.619,
+ESM-2 8M peptide 0.615 -> 0.614, ESM-2 8M in protein 0.685 +/-.009 -> 0.694 +/-.013. Three of four fall
+slightly, as closing a leak should, and every change sits inside the spread. A single-fold-assignment run
+appeared to jump from 0.622 to 0.689 out-of-fold; that was the reshuffling of folds caused by merging the
+groups, not the leak - which is why the comparison has to hold the fold protocol fixed. `split` is the fixed held-out set: whole split groups
 go to `test` until it holds about `--test-frac` (default 0.2) of the training rows, with the same share of 1s
 as train; `--seed` (default 0) fixes which. So no protein, homolog or near-identical NES of a test row is in
 train. Fit and tune only on `split == "train"` (cross-validate there grouped by `split_group`), and score
@@ -117,9 +170,691 @@ Read any result with two sentences attached: some `Cargo A` positives ride out i
 NES of their own, so the AUC is pessimistic; and a non-binder is strong evidence against an accessible
 NES, not proof against a cryptic one.
 
+`compare_embeddings.py --kirli-eval kirli_hela_protein_eval.csv` runs this automatically at the end of a
+comparison: it refits the best representation whose features come from the peptide alone (so `simple` or
+AAindex, never ESM-2 - embedding ~1.8M windows belongs in its own run) on every training row, scores all
+windows, and prints the protein-level report below the out-of-fold table. On the 2026-12-09 table the
+winner was the simple peptide features (out-of-fold AUC 0.643) and it reached **max AUC 0.662 on this
+set, under the 0.753 composition bar**, 0.51-0.70 within length quartiles: it does not yet pass this test.
+
+**Rebuild this set whenever the training table changes**, with `--training-table` pointing at the new one:
+the homolog filter is relative to the training proteins, and the merged table (section 0) drops 123 eval
+proteins as homologs where 12-09 dropped 90. On that rebuilt set (1199 proteins, 441 binders / 758
+non-binders) the merged table's model scores:
+
+| | 12-09 table | merged table |
+|---|---|---|
+| out-of-fold AUC of the refitted representation | 0.643 | 0.660 |
+| composition bar to beat | 0.753 | 0.757 |
+| `max` | 0.662 | 0.656 |
+| `top5_mean` | - | 0.667 |
+| `max_minus_median` | - | 0.568 |
+| `max_z` | - | 0.502 |
+| within length quartiles | 0.51-0.70 | 0.53-0.67 |
+
+**26% more labelled training rows moved this by -0.006.** The set size is not what is holding the model
+back, and no further extraction run will fix it. The diagnostic is the bottom of that column: `max_z` is
+at chance (0.502) and `max_minus_median` is 0.568, so almost all of `max`'s apparent signal is the
+length/composition confound rather than the model finding a standout segment. The two aggregates that ask
+"does this protein have an unusual window" say close to nothing, which is the same position-agnostic
+failure section 4b measures from the other direction.
+
 Tests: `backend/tests/test_kirli_eval_set.py`.
 
-## 5. Checks
+## 4b. Tested mutants, and representations that keep the position
+
+`build_nes_variant_rows.py` unpacks `NES Variants Tested` - which no script read until now - into one row
+per mutant the papers assayed: the most informative labelled rows in the corpus, since a mutant that
+abolished export is a negative matched to a positive by construction.
+
+```
+python backend/scripts/nes_dataset/build_nes_variant_rows.py <predictor table CSV> \
+    --source <ScheMatiQ export CSV> --out nes_variants.csv [--widen 3] [--include-reduced]
+```
+
+`Abolished export` becomes label 0, `No change` and `Increased export` label 1, `Reduced export` is left
+out. A variant is only as good as its parent NES, so all of its records are dropped when the parent's
+`Source Of Nes Boundaries` names a prediction tool, when it is `Predicted only`, or when it is not a
+labelled positive - on the 2026-12-09 export that prediction guard is the **largest** exclusion, 456 of
+1783 records. Sequences the paper did not print are rebuilt from `protein_sequence` and the rebuild checks
+itself against the residue the notation names. `--widen N` recovers a mutation up to N residues outside the
+placed window, adding the parent read over the same window so the pair stays matched. Result: 454 rows
+(525 with `--widen 3`), inheriting `split_group` from the parent so a mutant is never scored by a model
+trained on its own wild type. Tests: `backend/tests/test_build_nes_variant_rows.py`.
+
+**Measured, and negative.** Adding these rows did not move the hard task (proven NES vs tested-and-failed):
+out-of-fold AUC 0.628 table only, 0.633 with decoys, 0.618 with variants, 0.626 with both - all inside a
+per-fold sd of 0.03-0.11. The features are not too coarse (median 16 of 36 differ between a parent and its
+mutant, none identical); they are **position-agnostic**, and they move as much for a mutation that
+abolished export (median 15) as for one with no effect (median 16).
+
+Two attempts to fix that, both kept here because the negative results are worth not repeating:
+
+- `nes_positional_features.py` fits the consensus Phi1-X(1-3)-Phi2-X(1-3)-Phi3-X(1-2)-Phi4 to the window
+  and describes each slot separately. It buys at most +0.009. The reason it cannot do more: the consensus
+  fits 76% of table rows but only 16% of the mutants, because the standard experiment alanine-scans
+  exactly those positions. Among mutants whose parent did fit, **85% of the abolished-export ones lose the
+  fit against 41% of the no-change ones** - a strong signal, but one that is relative to the wild type, and
+  at prediction time there is no wild type to compare against. Tests:
+  `backend/tests/test_nes_positional_features.py`.
+- `embed_nes_esm_residues.py` keeps ESM-2's vectors **per residue** instead of averaging them, which is
+  what `embed_nes_esm.py` stores (`residue_vectors(...).mean(0)`) and what throws the position away.
+  Matrices are stored ragged, so the alignment can be chosen without a second pass through ESM:
+  `read_residue_npz()` returns one `(length, dim)` array per row.
+
+```
+python backend/scripts/nes_dataset/embed_nes_esm_residues.py <table CSV> \
+    --model facebook/esm2_t6_8M_UR50D --threads 4
+```
+
+  Measured over 5 independent fold assignments (split groups kept whole) on the 902 hard rows, each wide
+  block PCA-reduced inside the training fold:
+
+  | representation | variants >=2 changed (268) | all variants (525) | table rows (377) |
+  |---|---|---|---|
+  | base features (36) | 0.682 +/-.023 | **0.766** +/-.012 | 0.635 +/-.009 |
+  | one-hot residues, centred window | 0.705 +/-.020 | 0.710 +/-.016 | 0.571 +/-.017 |
+  | one-hot at the Phi positions | 0.714 +/-.021 | 0.675 +/-.006 | 0.533 +/-.009 |
+  | ESM-2 8M mean (what embed_nes_esm.py stores) | 0.713 +/-.015 | 0.727 +/-.013 | **0.658** +/-.021 |
+  | ESM-2 8M full per-residue window | 0.713 +/-.028 | 0.727 +/-.018 | 0.633 +/-.018 |
+  | **ESM-2 8M at the Phi positions** | **0.758** +/-.007 | 0.700 +/-.013 | 0.643 +/-.010 |
+  | ESM-2 35M at the Phi positions | 0.752 +/-.025 | 0.691 +/-.021 | 0.638 +/-.014 |
+  | ESM-2 150M at the Phi positions | 0.740 +/-.016 | 0.723 +/-.010 | 0.639 +/-.008 |
+
+  The whole sequence of vectors, padded and aligned, comes out **exactly equal to their mean**: it is not
+  the fix. Anchoring on the hydrophobic positions is, and only on multi-substitution mutants, where the
+  gain splits in two - position alone (one-hot at Phi) is worth +0.032 over the hand-made features, and
+  the language model a further +0.044 on top, so ESM is doing more than supplying an anchor. **A bigger
+  ESM is not better here**: at the Phi positions the score falls monotonically with size, 8M 0.758 >
+  35M 0.752 > 150M 0.740, and 150M over the full per-residue window (0.680) is the only representation
+  that loses to the hand-made features.
+  Nothing beats the hand-made features on the full variant set, so this is task-dependent.
+
+  Watch the feature list when adding a bookkeeping column to a table: a leave-one-column-out sweep found
+  no base feature that hurts, but it did catch `n_mut` (how many residues a mutant differs by, zero for
+  every non-variant row) being used as a feature because `feature_columns` keeps any numeric column.
+  It was worth 0.039 on the >=2 slice. Prefix such columns `prov_` and exclude them by name.
+
+## 4c. Negatives that were measured, not inferred - SWITCHED OFF, and what they proved
+
+Two sources of label-0 rows that need no argument about why they are negative. **Both were measured and
+both are off as of 2026-12-13**: neither file belongs in a `train_nes_tree.py --decoys` run. The scripts
+and their flags are kept, not deleted, so the measurement can be repeated rather than rediscovered - each
+one's docstring opens with why it is off and what would justify coming back to it. The specificity test
+built on the same carriers (below) is the part that **is** in use.
+
+**`Non Functional Tested Segment` - exhausted.** `build_nes_nonfunctional_rows.py` unpacks the column no
+script had read: segments a paper put in the assay and that did not export.
+
+```
+python backend/scripts/nes_dataset/build_nes_nonfunctional_rows.py <predictor table CSV> \
+    --source <merged export CSV> --out nes_nonfunctional.csv [--allow-predictor-rows]
+```
+
+It holds 348 peptide-shaped strings, 271 distinct - but **228 are already rows of the predictor table**
+(150 already labelled 0), because for most rows the column restates the row's own non-functional NES,
+which `Not an NES` + `Proven not NES` already labels. The yield is **14 new rows, 20 with
+`--allow-predictor-rows`**. Nine are refused as contradictions: the same peptide carries label 1 on
+another row (`FEALMRMLDWLGYRT` in beta-adducin and adducin 3, `LQLRL` in myocardin, `VKKQFEELTL` in
+survivin). Training on the 16 trainable rows moved out-of-fold 0.567 -> 0.562 and test 0.553 -> 0.601,
+which at 16 rows is noise in both directions. **The column is spent; do not revisit it.**
+
+**Reporter carriers - a good measurement, a useless training set.** `build_reporter_decoys.py` cuts
+windows from the carriers every assay in the corpus uses as its negative control. The fusion exports, the
+carrier alone does not, hundreds of times over, so no window of a carrier holds a functional NES.
+Sequences are fetched from UniProt and each entry's name is checked against what it is supposed to be, so
+a wrong accession is refused rather than cut up: GFP `P42212`, GST `P08515`, MBP `P0AEX9`,
+beta-galactosidase `P00722`, pyruvate kinase `P00548`, DsRed `Q9U6Y8`. Nucleoplasmin is deliberately
+absent - papers fuse the NPc **core**, while the full entry carries an NLS and a tail the control never
+tested.
+
+```
+python backend/scripts/nes_dataset/build_reporter_decoys.py <predictor table CSV> \
+    --out nes_reporter_decoys.csv [--per-protein 40] [--shuffle-control]
+```
+
+Windows do not overlap, lengths are drawn from the positives' distribution, and each carrier gets its own
+`split_group` and no accession the table knows, so `train_nes_tree.py` gives them fold -1: trainable in
+every fold, **never scored**.
+
+Measured over five seeds at `--per-protein 10` (60 rows):
+
+| trained on | out-of-fold | test |
+|---|---|---|
+| the table alone | 0.567 | 0.553 |
+| + carrier windows | 0.577 +/-.005 | 0.585 +/-.008 |
+| + the same windows **shuffled** (`--shuffle-control`) | 0.573 +/-.006 | 0.579 +/-.020 |
+
+`--shuffle-control` permutes the residues inside each window: identical composition, no motif, no
+position. It reproduces almost the whole gain, so **the carriers' real sequence order is worth +0.004
+out-of-fold and +0.006 on test**. What they actually teach is that jellyfish and bacterial composition is
+not human composition - no use at all, since every window the model will ever score is human. Do not put
+them in training.
+
+**Where they do belong: `score_reporter_specificity.py`.** The same proteins answer the question the AUC
+cannot - how many false NESs the model calls in protein proven to hold none. The model is fitted on
+`split == "train"`, the threshold read off the HELD-OUT positives, and all 7641 windows of the six
+carriers scored at lengths 12/15/18:
+
+| threshold admits | carrier windows called NES | false calls per true one |
+|---|---|---|
+| 50% of real NESs | 13.7% | ~148 |
+| **80% of real NESs** | **43.9%** | ~296 |
+| 90% of real NESs | 56.5% | ~339 |
+| 95% of real NESs | 61.8% | ~351 |
+
+At a useful recall the model calls an NES in **nearly half of all windows of protein that has none**. Per
+carrier at 80% recall: GST 61.9%, pyruvate kinase 55.5%, MBP 46.4%, DsRed 43.6%, beta-galactosidase
+36.2%, GFP 31.0%. MBP's top window `FSASALAKIEEGKLVIWI` scores **0.993**, above the median held-out real
+NES (0.830). One NES sits in roughly 540 windows of a real protein, so this is ~300 false calls for each
+true one.
+
+This is the same failure as the `max_z` of 0.502 in section 4, now with a number attached and no length
+confound to argue about: the features are **sensitive and not specific**. Nothing that only adds negatives
+of a different composition will fix it.
+
+Tests: `backend/tests/test_nes_negative_sources.py`.
+
+## 5. A tree model on the hydrophobic pattern
+
+```
+python backend/scripts/nes_dataset/train_nes_tree.py <predictor table CSV> \
+    --aaindex <table>_aaindex.csv --esm <table>_esm_esm2_t6_8M_UR50D.npz \
+    --out test_scores.csv [--model xgb|hgb] [--no-test]
+```
+
+XGBoost (or sklearn's HistGradientBoosting) on features computed only from the NES peptide and its protein
+sequence: where the first and last hydrophobic (Phi: LIVFMWC) residue sit, how many there are, the gaps
+between them and the longest run, the 3- and 4-residue spacings a class-1a NES has, Kyte-Doolittle of the
+peptide and of the whole protein, the distances to both termini, the protein's length, and the peptide's
+amino-acid composition. **No ScheMatiQ cell is a feature**: `leakage_check.py` shows that which cells a
+paper filled in predicts the label, so those indicators would leak it.
+
+Cross-validation and every choice happen on `split == "train"` (StratifiedGroupKFold by `split_group`);
+`--no-test` stops there, and without it the `test` rows are scored once at the end.
+
+Measured 2026-12-13, xgb, same command on three tables (see section 0 for the merge):
+
+| table | train rows (1/0) | seq+pos | +AAindex | +ESM-2 8M `ctx` | held-out test | test n |
+|---|---|---|---|---|---|---|
+| 12-09 export | 407 (292/115) | 0.553 | 0.587 | **0.670** | 0.702 `[0.587, 0.812]` | 97 |
+| 12-10 export | 413 (294/119) | 0.551 | 0.579 | **0.704** | 0.679 `[0.559, 0.795]` | 103 |
+| merged | 515 (364/151) | 0.567 | 0.577 | **0.622** | 0.737 `[0.639, 0.826]` | 119 |
+
+The first four columns are pooled out-of-fold AUC on train; the test column is that best model scored once
+on the held-out rows, with a 95% bootstrap CI. Read the table with its CIs: the merge buys 26% more
+training rows and the best test point estimate of the three, but **every test interval overlaps every
+other**, so it is not evidence that the merged model is better - only that none of these is clearly worse.
+The out-of-fold figure moves the other way (0.670 / 0.704 -> 0.622), and a test set of ~100 rows cannot
+settle a difference of that size. What does reproduce across all three: ESM-2 `ctx` is worth +0.05 to
++0.13 over AAindex, and the hand-made hydrophobic features on their own barely clear 0.55.
+
+A shuffled-label control runs beside every row of that table and scores 0.47-0.53, as it should.
+
+Tests: `backend/tests/test_train_nes_tree.py`.
+
+## 5b. Looking at the features with your own eyes
+
+```
+python backend/scripts/nes_dataset/pca_nes_features.py <predictor table CSV> \
+    [--aaindex <table>_aaindex.csv] [--esm <table>_esm_<model>.npz]
+```
+
+Projects the labelled rows onto their first **three** principal components and writes a **self-contained
+HTML page** (open it from disk - no server, no internet) plus a CSV of the coordinates. Drag the cloud to
+turn it; the preset buttons look straight down one axis (PC1-PC2, PC1-PC3, PC3-PC2), and `spin` turns it
+on its own. Hover a point for the protein, the peptide, its label, its split and fold. Points nearer the
+eye are drawn larger and more opaque, which is the only depth cue a flat screen has. The strip under the
+cube is the share of each class along PC1; there is a table view, a dark mode, and a 1-99 percentile cube
+so a handful of outliers do not squash everything else into a blob - rows outside it are left out and
+counted under the plot rather than drawn squashed against a wall.
+
+It is a **picture, not a measurement**. The PCA never sees a label, but it is fitted on every labelled row,
+test rows included, so nothing it prints is a held-out estimate and none of it may be quoted as model
+performance. For each feature set it prints the variance each component carries, their one-axis ROC AUC,
+and - as the bar the projection has to clear - the best single original feature by the same measure. On
+`nes_merged_2026-12-13_predictor_v2.csv` (634 rows, 438/196):
+
+| feature set | variance in the cube | PC1 AUC | PC2 AUC | PC3 AUC | best single feature |
+|---|---|---|---|---|---|
+| sequence + position (47) | 28.8% | 0.568 | 0.547 | 0.529 | `hyd_spacing_3` 0.608 |
+| + AAindex (103) | 26.2% | 0.540 | 0.603 | 0.535 | `hyd_spacing_3` 0.608 |
+| + ESM-2 in protein (423) | 19.1% | 0.574 | **0.630** | **0.613** | `esm_ctx_7` 0.660 |
+
+No component beats the best single column, and the two classes overlap almost completely on every one of
+the three feature sets. That is the honest picture of the problem, and it is consistent with the
+out-of-fold numbers in section 5: the signal is real but thin, and it is not a direction two or three
+components can hold. Worth noting what each axis is made of: PC1 of the hand-made set is pulled by
+`hyd_frac`, `kd_mean` and `nes_kd_mean_minus_prot` - the table's main axis is *how hydrophobic the
+peptide is*, not whether it is an NES, which is the same failure the reporter-carrier specificity test
+measured in section 4c. PC3 is almost pure charge (`net_charge` +0.51, `n_pos` +0.34, `n_neg` -0.30) and
+carries the least label signal of the three. Only in the ESM set do two components (PC2 0.630, PC3 0.613)
+come close to a single column. Tests: `backend/tests/test_pca_nes_features.py`.
+
+## 5c. Clustering - the test behind "the two classes overlap"
+
+```
+python backend/scripts/nes_dataset/cluster_nes_features.py <predictor table CSV> \
+    [--aaindex ...] [--esm ...] [--kmax 8] [--pca 20] [--out <clusters CSV>]
+```
+
+The argument runs backwards from the usual one. If a working NES and a tested segment that failed were
+two kinds of thing under our features, then a method that never sees a label should still find that
+boundary, because it would be the dominant structure in the data. So: k-means at k = 2..8, Ward at the
+same k, silhouette and inertia for whether there is any cluster structure at all, and the adjusted Rand
+index and adjusted mutual information between the clusters and the label - both chance-corrected, with a
+shuffled-label run printed as the floor. The wide blocks are clustered on 20 principal components,
+because Euclidean distance in 423 dimensions is nearly uniform and k-means there measures little.
+
+On `nes_merged_2026-12-13_predictor_v2.csv` (634 rows, 438/196, base rate 69.1% positive):
+
+| feature set | best k by silhouette | silhouette | ARI vs label | ARI vs shuffled | positives per cluster at k=2 |
+|---|---|---|---|---|---|
+| sequence + position | 2 | 0.104 | +0.002 | +0.002 | 65% / 73% |
+| + AAindex | 7 | 0.096 | +0.003 | -0.002 | 66% / 72% |
+| + ESM-2 in protein | 4 | 0.161 | +0.012 | +0.013 | 65% / 80% |
+
+Every ARI sits inside the shuffled-label floor, and the silhouettes (0.10-0.16) say the rows are one
+cloud that k-means cut into k pieces, not k groups that were there. Ward agrees (ARI 0.006-0.012). **The
+clusters are not the label.**
+
+What they *are* is worth recording. The one grouping k-means lines up with at all is **peptide length**
+(ARI 0.109 at k=2 on the hand-made features, versus 0.002 for the label): the biggest real structure in
+our feature table is how long the peptide is. That is the same failure the carrier-window specificity
+test measured in section 4c, seen from the unsupervised side.
+
+**One lead, not a result.** In the ESM block at k=4, cluster 3 (65 rows, 49 distinct proteins, 41 split
+groups - so not one family) is 43.1% positive against a 69.1% base rate, Fisher p = 6.5e-06, still
+2.6e-05 after Bonferroni over the four clusters. It is not an artefact of one paper or one organism. But
+the clustering was fitted on these same rows and this cluster was picked for being the most extreme, so
+the p-value is optimistic; before believing it, the cluster assignment has to be computed on the training
+folds alone and the enrichment checked on the held-out rows. Tests:
+`backend/tests/test_cluster_nes_features.py`, which includes the control that the method DOES recover a
+split that is really there - otherwise a null result would say nothing about the data, only about the code.
+
+`pca_nes_features.py` runs the same k-means (k = `--clusters`, default 2) and the page can paint it
+instead of the label, so the two splits can be laid over each other by eye.
+
+## 5d. Testing a cluster the only way that counts
+
+```
+python backend/scripts/nes_dataset/cluster_holdout_check.py <predictor table CSV> \
+    --esm <table>_esm_<model>.npz [--accessibility <accessibility CSV>] [-k 4] [--perms 2000]
+```
+
+Section 5c found one k-means cluster in the ESM block that looked enriched for negatives (43.1% positive
+against a 69.1% base rate, Fisher p = 6.5e-06). That number could not be believed, for two reasons that
+compound: the clustering was fitted on the same rows the enrichment was measured on, and the cluster was
+picked for being the most extreme of four. This script removes both - the clustering (imputer, scaler,
+PCA, centroids) is fitted on the training folds alone, the held-out rows are only transformed, the choice
+of which cluster counts is made from the training folds' labels, and the null is a permutation that keeps
+the clusterings fixed and reshuffles only the labels, so the "pick the most extreme of k" selection is
+inside the null too.
+
+**It did not replicate.**
+
+| evaluation | rows | marked | positives inside | outside | verdict |
+|---|---|---|---|---|---|
+| pooled out-of-fold (train) | 517 | 85 | 77.6% | 69.9% | enriched the WRONG way; permutation p = 0.92 |
+| held-out test rows | 117 | 16 | 25.0% | 65.3% | Fisher p = 0.0046, but contradicted by the above |
+
+Out of fold, the cluster chosen for having the fewest positives on train comes back with *more* positives
+than the rest, and the permutation null puts the observation at p = 0.92. The per-fold breakdown shows
+why: three folds marked 3-7 rows each, one marked 69. The 16 test rows pointing the other way are one
+small sample contradicted by the larger one. **The original p = 6.5e-06 was the selection effect**, and
+section 5c's caution was right.
+
+What the exercise did show is worth keeping. The marked set differs from the rest almost entirely in
+*structure*, not in label:
+
+| | in the set | the rest | Mann-Whitney p |
+|---|---|---|---|
+| `plddt_mean` | 87.6 | 75.4 | 4.6e-06 |
+| `rsa_mean` | 0.295 | 0.404 | 1.9e-05 |
+| `contacts_mean` | 78.2 | 52.0 | 8.2e-05 |
+| `phi_rsa_mean` | 0.251 | 0.365 | 1.4e-04 |
+| positives | 69.3% | 69.0% | - |
+
+All four survive Bonferroni over the 22 columns tested. So ESM-2's `ctx` vector carries burial and
+secondary structure - the cluster is "confidently folded, buried, contact-rich segments" - and that
+grouping is orthogonal to whether the segment exports. That is independent support for reading the
+AlphaFold accessibility columns of section 3 as a *feature* rather than as a filter, and it is consistent
+with the burial result already recorded in memory. Tests:
+`backend/tests/test_cluster_holdout_check.py`, including the control that a split which really is there
+IS recovered out of fold.
+
+## 5e. The 10 residues each side of the NES - built, measured, NOT adopted
+
+```
+python backend/scripts/nes_dataset/build_nes_flanks.py <predictor table CSV> \
+    [--width 10] [--model facebook/esm2_t6_8M_UR50D]
+python backend/scripts/nes_dataset/train_nes_tree.py <table> --esm ... \
+    --flanks <table>_flanks_<model>.npz
+```
+
+Writes `nes_flank_left` and `nes_flank_right` - the 10 residues on each side of the NES, cut from
+`protein_sequence` with the table's own coordinates - and with `--model` their ESM-2 vectors, read inside
+the protein (the same `nes_window` the `ctx` vector uses, one ESM pass per row for both). On the merged
+table: 547 rows with both flanks full, 87 short, 32 with no protein match.
+
+**One caveat the output measures:** in 23.8% of rows a flank covers another row's annotated NES (23.5% of
+positives, 24.5% of negatives - balanced, so not a label leak, but it hands the model a real NES as a
+feature of a different row). `flank_overlaps_other_nes` counts it.
+
+Measured over 5 independent fold assignments, pooled out-of-fold on the 517 train rows:
+
+| block | dim | out-of-fold AUC |
+|---|---|---|
+| base (sequence + position) | 47 | 0.600 ± 0.013 |
+| base + both flanks | 687 | 0.629 ± 0.022 |
+| base + left flank only | 367 | 0.602 ± 0.020 |
+| base + right flank only | 367 | 0.636 ± 0.020 |
+| base + AAindex + ESM | 423 | **0.680 ± 0.023** |
+| base + AAindex + ESM + flanks | 1063 | 0.656 ± 0.022 |
+| flanks ALONE, no NES features | 640 | 0.615 ± 0.023 |
+
+**Not adopted.** On the full model the flanks cost -0.024 ± 0.007, paired by fold assignment and
+consistent across all five - 640 more columns on 517 rows, carrying information `ctx` already has
+(self-attention lets the NES residues absorb their neighbours, which is what `ctx` is).
+
+Two things worth keeping from it:
+
+- **The flanks alone, never shown the NES, reach 0.615** - above the hand-made features computed on the
+  NES itself (0.600), and level with ESM-2 on the isolated peptide (0.614). Folds are grouped by
+  `split_group`, so this is not protein identity leaking: NESs sit in a characteristic *kind* of
+  neighbourhood. Together with 5d (ESM's clusters are burial and structure) that points at the same
+  place - the accessibility columns of section 3, as features.
+- **The left/right asymmetry did not survive its control.** On all rows the right flank looked like the
+  whole story (+0.036 vs +0.003 for the left). Restricted to the 395 rows whose flanks hold no other
+  annotated NES, the two are the same within noise: right +0.026 ± 0.024, left +0.019 ± 0.022. The
+  asymmetry was largely the 23.8% contamination. Do not quote it.
+
+Tests: `backend/tests/test_nes_flanks.py` - the coordinate arithmetic (an off-by-one would put the first
+NES residue in its own flank), the short-flank cases at either terminus, and the overlap counter.
+
+## 5f. AlphaFold accessibility as a FEATURE - adopted
+
+```
+python backend/scripts/nes_dataset/nes_accessibility.py <predictor table> --out <table>_accessibility.csv
+python backend/scripts/nes_dataset/train_nes_tree.py <table> --aaindex ... --esm ... \
+    --accessibility <table>_accessibility.csv
+```
+
+Section 3 computed these columns; until now they were only ever read in analysis. `--accessibility` adds
+sixteen of them to the model: `plddt_*`, `rsa_*`, `frac_rsa_lt25`, `sidechain_sasa_mean`,
+`n_phi_in_segment`, `helix_frac`, `contacts_mean`, and the same over the Phi residues alone
+(`ACCESSIBILITY_COLS` in `train_nes_tree.py`). The `af_*` columns are **not** in the whitelist: they say
+how a segment was located, which is provenance, and provenance standing in for a label is the mistake
+`prov_*` was written to avoid.
+
+**Checked for a leak first.** 18.3% of trainable rows have no AlphaFold measurement (19.6% of positives,
+15.3% of negatives, Fisher p = 0.22). A model given *only which accessibility cells are empty* scores
+**AUC 0.499 ± 0.002** - emptiness says nothing about the label, so the NaNs are safe to hand the boosters.
+
+Measured over 5 independent fold assignments, pooled out-of-fold on the 517 train rows:
+
+| block | dim | out-of-fold AUC | paired gain |
+|---|---|---|---|
+| base (sequence + position) | 47 | 0.600 ± 0.013 | |
+| base + accessibility | 63 | 0.645 ± 0.015 | **+0.046 ± 0.012** |
+| base + AAindex + ESM | 423 | 0.680 ± 0.023 | |
+| **base + AAindex + ESM + accessibility** | 439 | **0.699 ± 0.021** | **+0.019 ± 0.004** |
+| base + AAindex + ESM + **Phi-only** accessibility | 428 | 0.682 ± 0.018 | +0.001 ± 0.008 |
+| accessibility ALONE | 16 | 0.596 ± 0.018 | |
+
+Positive in all five seeds both times, and the full-model gain has a spread of 0.004 - the most consistent
+result in this file. Sixteen explicit columns beat 640 flank dimensions (section 5e, -0.024) and add to
+320 ESM dimensions that section 5d showed already encode burial: saying it in sixteen numbers is what the
+517 rows can use. **The Phi-only subset is worth nothing on its own** - it is the whole segment's
+exposure that carries the signal, not the pockets'.
+
+**And it does what it was chosen for - the specificity.** Same model, same carriers, with and without the
+block (both on `_predictor_v2`, so the 43.9% recorded earlier against an older table is not the
+comparison):
+
+| threshold admits | carrier windows called NES, without | with | false calls per true one |
+|---|---|---|---|
+| 50% of real NESs | 22.7% | **9.4%** | 245 -> 101 |
+| 80% of real NESs | 47.0% | **34.0%** | 317 -> 230 |
+| 90% of real NESs | 66.6% | **45.9%** | 400 -> 276 |
+| 95% of real NESs | 80.4% | 73.4% | 457 -> 417 |
+
+Held-out test: ROC AUC 0.734 -> **0.744** [0.649, 0.827].
+
+**The caveat to carry with it.** The carriers are globular folded proteins - over their windows
+`rsa_mean` is 0.221 and `phi_rsa_mean` 0.117, against 0.406 and 0.371 over our NES rows. So accessibility
+separates them partly because they are structurally unlike the human proteins NESs live in, which makes
+them an easy negative on this one axis. The out-of-fold gain on held-out *human* rows, grouped by
+`split_group`, is the independent evidence that the feature is not only that. A fair next test would be
+human windows matched for accessibility.
+
+### Which of the sixteen columns works, and what the feature really is
+
+Three readings over the same 5 fold assignments (`base` 0.600 ± 0.013, `base + all 16` 0.645 ± 0.015):
+
+| column | univariate AUC | mean, label 1 | mean, label 0 | base + it alone | all 16 minus it |
+|---|---|---|---|---|---|
+| `plddt_min` | 0.626 | 65.8 | 77.1 | **+0.045 ± 0.010** | +0.003 |
+| `plddt_mean` | 0.627 | 73.9 | 84.0 | **+0.044 ± 0.012** | +0.004 |
+| `frac_plddt_lt50` | 0.605 | 0.226 | 0.090 | **+0.044 ± 0.011** | +0.003 |
+| `frac_plddt_lt70` | 0.617 | 0.377 | 0.188 | **+0.044 ± 0.009** | +0.002 |
+| `sidechain_sasa_mean` | 0.625 | 67.4 | 53.9 | +0.036 ± 0.016 | +0.006 |
+| `phi_rsa_max` | 0.618 | 0.566 | 0.460 | +0.035 ± 0.011 | +0.002 |
+| `phi_contacts_mean` | 0.628 | 60.4 | 89.5 | +0.028 ± 0.012 | +0.002 |
+| `phi_rsa_mean` | 0.621 | 0.387 | 0.283 | +0.027 ± 0.015 | +0.003 |
+| `rsa_mean` | 0.613 | 0.416 | 0.337 | +0.024 ± 0.014 | +0.005 |
+| `rsa_min` | 0.599 | 0.197 | 0.138 | +0.023 ± 0.011 | +0.006 |
+| `contacts_mean` | 0.629 | 48.1 | 71.3 | +0.022 ± 0.010 | +0.002 |
+| `frac_rsa_lt25` | 0.602 | 0.294 | 0.416 | +0.022 ± 0.016 | +0.000 |
+| `phi_sidechain_sasa_mean` | 0.625 | 64.9 | 46.4 | +0.015 ± 0.014 | +0.001 |
+| `phi_frac_rsa_lt25` | 0.603 | 0.384 | 0.537 | +0.014 ± 0.018 | -0.000 |
+| `helix_frac` | 0.530 | 0.455 | 0.416 | -0.003 ± 0.014 | +0.002 |
+| `n_phi_in_segment` | 0.508 | 5.13 | 5.25 | +0.000 ± 0.015 | +0.002 |
+
+Read the last column first: **no single column is necessary** - removing any one costs at most 0.006,
+inside the spread. They are near-interchangeable because they measure one thing. And four of them,
+each **on its own**, recover the entire +0.046 of all sixteen: the four pLDDT columns. So the block is a
+**disorder feature**. A positive sits where AlphaFold is unsure (pLDDT 73.9 vs 84.0), exposed (RSA 0.416
+vs 0.337) and under-packed (48 contacts vs 71). `helix_frac` and `n_phi_in_segment` contribute nothing.
+
+**The limit this puts on it, measured.** The disorder difference is **between proteins, not within one**:
+
+| | positives | negatives | test | p |
+|---|---|---|---|---|
+| all 518 measured rows | pLDDT 74.0 | 83.9 | Mann-Whitney | 2.3e-05 |
+| the 65 proteins holding **both** labels | 79.2 | 82.9 | Wilcoxon signed-rank | **0.54** (31/65) |
+
+Within a protein it says nothing - RSA likewise (p = 0.90). So the feature answers "is this the kind of
+region NESs live in", not "which segment of this protein is the NES". It helps a scan that ranks
+segments across proteins, which is what the carrier specificity measures and what improved; it will not
+localize an NES inside a protein that has one. This matches the burial result already in memory, and it
+is also why the carrier gain must be read with care: carriers are globular (pLDDT high, `rsa_mean`
+0.221), so they are rejected by the same between-protein rule.
+
+Carrier windows are measured by their own run (`nes_carrier_windows.csv` ->
+`nes_carrier_windows_accessibility.csv`, 7641 of 7641 measured, no missing models), and
+`score_reporter_specificity.py` matches rows to measurements on accession + peptide + position rather
+than on row order; `--accessibility` and `--carrier-accessibility` are refused unless given together.
+Tests: `backend/tests/test_nes_accessibility_block.py`.
+
+## 5g. The published NES predictors - run on our data, refitted on our data, and the control that undid it
+
+```
+python backend/scripts/nes_dataset/benchmark_published_predictors.py <predictor table CSV> \
+    [--aaindex ...] [--esm ...] [--accessibility ...] [--repeats 5] \
+    [--profiles resources/nes_predictors/NES_profiles.txt] [--out <scores CSV>]
+```
+
+Two published CRM1-NES predictors can be reproduced exactly, and both are *trainable*, so both can be
+asked the question this section exists for: does our table make them better?
+
+- **NESmapper** (Kosugi et al. 2014) - four 20 x 14 activity profiles (class 1a/3, 1b, 1c, 2) whose cells
+  are export activities measured for mutants of a template NES, scored over 14-residue windows with a
+  spacer-hydrophobicity penalty and a flanking-region factor.
+- **Wregex** (Prieto et al. 2014 / 2016) - a regular expression whose capturing groups are the motif's
+  slots, plus a PSSM with one column per group; six published definitions, each with its own matrix.
+- **NetNES** (la Cour et al. 2004) is **not** here: its network weights were never published, the DTU
+  server is out of commission, and the downloads are binaries for SunOS / IRIX. There is nothing to
+  reimplement from.
+
+`published_nes_predictors.py` holds both, transcribed from the authors' own source (NESmapper.pl;
+Wregex.java, PssmBuilder.java, Trainer.java), with only the matrices read from
+`resources/nes_predictors/` - see its `PROVENANCE.md` for where each file came from and under what
+licence. The transcription is checked the sharpest way available: **each profile is built around a
+template NES whose every cell IS that class's standard score, so feeding the template back must score
+exactly 8, 4, 8 or 3** - which pins the row order, the column offset, the centring and the window
+boundaries at once. A numpy scan does the real work and is asserted equal to the statement-by-statement
+transcription of the Perl loop. Two quirks are reproduced on purpose: a peptide under 14 residues is
+padded with leading S (so a bare 10-mer is read out of register), and `$charge` starts at -100 in the
+released program, making the charge half of the flanking factor the constant 1.8 for every window - a
+bug, but one that cannot change a ranking, and a comparison with the published tool has to be with the
+published tool.
+
+Each row is read twice, because the two answer different questions: `_pep` is the peptide alone, what you
+get by pasting a sequence into the tool, and `_ctx` is the whole protein scanned, keeping the best window
+covering the annotated segment - which is how both are meant to be run, since NESmapper's flanking factor
+needs real neighbours and Wregex's regex needs the acidic residues just outside a tightly drawn peptide.
+Segments are placed by matching the peptide in `protein_sequence` (coordinates only as a fallback, for
+nes_accessibility.py's reason): 597 of 634 rows.
+
+### 1. As published
+
+| score | train, matched rows | all rows | hit | test, matched rows | all rows |
+|---|---|---|---|---|---|
+| NESmapper best, peptide | 0.596 | 0.596 | 100% | 0.386 | 0.386 |
+| **NESmapper best, in protein** | **0.671** | 0.638 | 95% | 0.566 | 0.504 |
+| NESmapper class-1a, in protein | 0.682 | 0.648 | 95% | 0.622 | 0.550 |
+| Wregex "Recommended", peptide | 0.359 | 0.515 | **3%** | 0.750 | 0.501 |
+| Wregex "Recommended", in protein | 0.489 | 0.550 | 17% | 0.583 | 0.516 |
+| Wregex "Relaxed", in protein | 0.568 | 0.595 | 62% | 0.649 | 0.529 |
+
+"all rows" counts a sequence the motif does not match as the lowest score, because that IS the tool's
+prediction. **Read in protein, NESmapper is a real signal on this task** (0.671 on the rows it scores,
+class-1a alone 0.682 - level with our 423-feature block). Read as a bare peptide it is barely above
+chance, which is the padding quirk, not the method. **Wregex's regex is the binding constraint**: its
+recommended definition matches 3% of our peptides and 17% of our segments in context, because our
+boundaries rarely include the acidic residues it requires. Only the Relaxed definition reaches a useful
+hit rate, and it ranks at 0.568.
+
+### 2. Recalibrated on our data
+
+A logistic regression on the predictor's own scores, fitted on the training folds, scoring the held-out
+fold. Pooled out-of-fold over the 517 train rows, 5 independent fold assignments:
+
+| the scores given to it | out-of-fold AUC |
+|---|---|
+| NESmapper, 4 class scores (peptide) | 0.617 ± 0.008 |
+| **NESmapper, 4 class scores (in protein)** | **0.692 ± 0.002** |
+| NESmapper, both readings (8) | 0.691 ± 0.005 |
+| Wregex, 6 definitions (peptide) | 0.571 ± 0.006 |
+| Wregex, 6 definitions (in protein) | 0.572 ± 0.006 |
+| both tools, every score (20) | 0.659 ± 0.008 |
+
+**Four numbers from a 2014 Perl script, reweighted on our rows, reach 0.692 ± 0.002** - what our 439
+column block reaches (0.699 ± 0.021), at a spread ten times smaller. Hold that thought until section 4b
+below.
+
+### 3. Refitted on our data, by the authors' own procedure
+
+**Wregex: no.** The PSSM rebuilt inside each training fold exactly as `Trainer.buildPssm` does (log10 of
+the weighted residue frequency per group, each column shifted so its best residue is 0), with the
+published regex untouched:
+
+| definition | reading | published matrix | ours | theirs + ours | rows matched |
+|---|---|---|---|---|---|
+| Recommended | in protein | 0.550 | 0.552 ± 0.001 | 0.552 ± 0.001 | 17% |
+| Relaxed | peptide | 0.594 | 0.598 ± 0.003 | 0.596 ± 0.002 | 57% |
+| Relaxed | in protein | 0.595 | 0.595 ± 0.004 | 0.595 ± 0.002 | 62% |
+
+Every cell moves by at most 0.004. **The matrix was never the bottleneck - the regex is**, and no amount
+of data changes a regex. A segment it does not match cannot be rescued by rescoring.
+
+**NESmapper: yes, modestly.** Its cells are assay readings, so there is no frequency rule to refit; what
+`fit_nesmapper_profiles` does instead is move each cell toward the log-odds our training folds give it,
+`new = (1 - w) * published + w * scale * log-odds`, with cells no training window touched left alone:
+
+| blend weight | peptide | in protein |
+|---|---|---|
+| 0.00 (the published matrix) | 0.596 | 0.638 |
+| 0.25 | 0.632 ± 0.004 | 0.642 ± 0.004 |
+| **0.50** | **0.642 ± 0.008** | **0.655 ± 0.007** |
+| 0.75 | 0.630 ± 0.008 | 0.614 ± 0.006 |
+| 1.00 (our data only) | 0.614 ± 0.009 | 0.597 ± 0.002 |
+
+The curve has an interior maximum in both readings: **our 517 rows refine their matrices but cannot
+replace them** - at weight 1 the model is worse than the matrix it started from. That is the clearest
+"more data helps, up to a point" result in this file, and it is worth +0.046 (peptide) / +0.017 (in
+protein) at the optimum.
+
+### 4. Added to our model, and the control that undid most of it
+
+With the trained profiles the tools look like the best feature block the project has found:
+
+| block | dim | out-of-fold | paired gain | same, with the UNTRAINED profiles |
+|---|---|---|---|---|
+| base (sequence + position) | 47 | 0.600 ± 0.012 | | |
+| published scores alone | 22 | 0.667 ± 0.013 | +0.067 ± 0.019 | 0.599 ± 0.017 (**-0.001**) |
+| base + NESmapper | 57 | 0.668 ± 0.010 | +0.067 ± 0.008 | +0.028 ± 0.006 |
+| base + Wregex | 59 | 0.611 ± 0.012 | +0.011 ± 0.008 | +0.010 ± 0.009 |
+| full (base + AAindex + ESM + accessibility) | 439 | 0.700 ± 0.019 | | |
+| full + NESmapper | 449 | 0.728 ± 0.018 | +0.028 ± 0.008 | **+0.007 ± 0.005** |
+| **full + both** | 461 | **0.736 ± 0.016** | +0.035 ± 0.007 | +0.013 ± 0.004 |
+
+Shuffled-label control 0.512. 0.736 is the highest out-of-fold figure in this file, and the gain is
+positive in all five fold assignments.
+
+**And it is mostly not real.** NESmapper ships two profile files: `NES_profiles.txt`, the activities as
+assayed on mutants of four template NESs, and `NES_profiles_trained.txt`, the same profiles after the
+authors **optimised them on experimentally confirmed NESs** - drawn from the same literature our table is
+extracted from. A score built on the second can encode *membership in their positive set*, and our task
+is exactly "proven NES versus tested segment that failed", so membership separates it perfectly. Our
+folds cannot protect against this: the leak is through the external tool's training set, not through our
+split. The last column of that table is the control - the same run with the assay-only matrix, which has
+no database in it to memorise. **Two thirds to three quarters of every gain disappears**, and on the full
+block what survives is +0.007 ± 0.005, the size this file elsewhere calls nothing.
+
+The specificity test says the same thing more sharply. Carrier windows called NES at the threshold
+admitting 80% of held-out real NESs, xgb, all on `_predictor_v2` with the accessibility block:
+
+| profiles used | 50% recall | **80% recall** | 90% | 95% |
+|---|---|---|---|---|
+| no published block | 5.5% | 27.5% | 46.3% | 65.6% |
+| + published, **trained** profiles | 2.4% | **16.9%** | 36.7% | 64.8% |
+| + published, **assay-only** profiles | 3.1% | **26.5%** | 45.4% | 65.0% |
+
+The trained matrix nearly halves the false calls (185 -> 114 per true one); the assay-only matrix leaves
+them where they were. GFP, GST and MBP are certainly not in anyone's NES database, so a
+membership signal would lift our positives and leave the carriers alone - which is precisely the shape of
+these three rows. With `--model ens` (section 5), which already halves the false calls on its own, the
+published block adds nothing at 80% recall either (14.4% -> 14.2%).
+
+**What can and cannot be concluded.** The trained-versus-untrained difference cannot be fully resolved
+with what is here: the authors trained those profiles because training improved them, so some of the
+difference is genuine quality, and separating the two would need ValidNESs itself to ask whether the gain
+is larger on rows that are in it. What the control does establish is a **leak-free lower bound** - a
+matrix that never saw an NES database is worth +0.007 ± 0.005 on the full block and nothing measurable
+on carrier specificity. **Do not adopt the published scores as features on the strength of the 0.736.**
+Any number quoted from the trained profiles has to carry this paragraph with it.
+
+### 4b. The one result here that stands on its own
+
+The recalibration of section 2 does not depend on any of this being settled, and it is the finding worth
+keeping: **NESmapper's four class scores, read in protein and reweighted on our training folds, reach
+0.692 ± 0.002 out of fold from four columns**, against 0.699 ± 0.021 from 439. Even if a part of that is
+their training set overlapping ours, the comparison it invites is about *shape*, not about who wins - a
+model with 4 parameters and a spread of 0.002 is doing something our 439 columns are doing badly, and
+section 5f already named what that is: the 14-residue window with the Phi pockets at fixed offsets is a
+positional representation, and ours is not. That is the same conclusion section 4b of this file reached
+from tested mutants (85% of abolished-export mutants lose the consensus fit) and section 5c reached from
+clustering (the dominant structure in our features is peptide length). A 2014 activity matrix encodes
+*which position* a residue sits at; `aa_L` does not.
+
+Tests: `backend/tests/test_published_nes_predictors.py` - the template identities, the numpy scan against
+the transcribed loop, the strict-versus-inclusive spacer threshold, the constant charge term, Wregex's
+score formula by hand, every PSSM against its regex's group count, both fitters, and the cached
+`PublishedScorer` against the uncached methods cell for cell.
+
+## 6. Checks
 
 ```
 python backend/scripts/nes_dataset/leakage_check.py <predictor table CSV with the aaindex columns>
@@ -129,6 +864,11 @@ python backend/scripts/nes_dataset/score_control.py <predictor table CSV> [model
 ```
 
 - `leakage_check.py`: can a model tell the label from which cells are filled, or from a single column?
+- `split_identity_check.py`: does a near-identical protein stretch cross a split group or straddle the
+  train/test split? Seeds candidate pairs on exact 6-mers, which the pigeonhole argument makes complete
+  for 20 residues at 90% (at most 2 mismatches cannot touch all three blocks of 6-7), verifies each on the
+  diagonal the seed fixes, and drops low-complexity windows by residue entropy so a His tag or polyQ is
+  not called homology. Tests: `backend/tests/test_split_identity_check.py`.
 - `compare_embeddings.py`: out-of-fold ROC AUC of every representation, grouped by `split_group`.
 - `esm_protein_control.py` + `score_control.py`: the control that the ESM gain comes from the NES in its
   context and not from the protein's identity (it embeds the whole protein, and a random stretch of the
