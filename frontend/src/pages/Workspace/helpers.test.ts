@@ -21,6 +21,7 @@ jest.mock(
 
 import {
   chainDataCommittedCallbacks,
+  computeSmartColumnWidth,
   consumeSchemaSpareRowForCreate,
   createEmptySchemaSpareRowState,
   dataEquals,
@@ -31,6 +32,8 @@ import {
   formatSheetColHeader,
   formatWorkspaceChromeStatus,
   hasSchemaSpareRowDraft,
+  nextRowDensity,
+  parseStoredRowDensity,
   recordSchemaSpareRowEdit,
   rollbackSchemaSpareRowCreate,
   selectedCellScope,
@@ -568,5 +571,65 @@ describe('statusFromLoadSession', () => {
     expect(status?.total_documents).toBe(10);
     // Must not fall back to stale statistics.total_documents (10) when extraction is at 0.
     expect(status?.processed_documents).toBe(0);
+  });
+});
+
+describe('computeSmartColumnWidth', () => {
+  it('keeps short categorical columns compact instead of wasting 190px', () => {
+    const width = computeSmartColumnWidth({
+      label: 'עמדה',
+      values: ['תומך', 'תומך', 'מתנגד', 'תומך'],
+      hasHeaderTooltip: true,
+    });
+    expect(width).toBeGreaterThanOrEqual(96);
+    expect(width).toBeLessThanOrEqual(130);
+  });
+
+  it('widens long prose columns up to maxWidth so they wrap into fewer lines', () => {
+    const longQuote = 'א'.repeat(320);
+    const width = computeSmartColumnWidth({
+      label: 'קטע',
+      values: [longQuote, longQuote, longQuote],
+      hasHeaderTooltip: true,
+    });
+    expect(width).toBe(360);
+  });
+
+  it('uses P85 so a single outlier does not blow up a short column', () => {
+    const values = [
+      ...Array.from({ length: 19 }, () => 'מלצר'),
+      'טקסט חריג וארוך מאוד שמופיע רק בשורה אחת מתוך עשרים שורות ולא צריך לנפח את כל העמודה',
+    ];
+    const width = computeSmartColumnWidth({
+      label: 'שופט',
+      values,
+    });
+    expect(width).toBeLessThanOrEqual(140);
+  });
+
+  it('ignores Not found placeholders when sizing empty-ish columns', () => {
+    const width = computeSmartColumnWidth({
+      label: 'מקורות',
+      values: ['Not found', '', 'Not found', null],
+      hasHeaderTooltip: true,
+    });
+    expect(width).toBeGreaterThanOrEqual(96);
+    expect(width).toBeLessThanOrEqual(140);
+  });
+});
+
+describe('row density helpers', () => {
+  it('cycles compact -> balanced -> expanded -> compact', () => {
+    expect(nextRowDensity('compact')).toBe('balanced');
+    expect(nextRowDensity('balanced')).toBe('expanded');
+    expect(nextRowDensity('expanded')).toBe('compact');
+  });
+
+  it('defaults to balanced and migrates legacy compactRows=1', () => {
+    expect(parseStoredRowDensity(null, null)).toBe('balanced');
+    expect(parseStoredRowDensity(null, '0')).toBe('balanced');
+    expect(parseStoredRowDensity(null, '1')).toBe('compact');
+    expect(parseStoredRowDensity('expanded', '1')).toBe('expanded');
+    expect(parseStoredRowDensity('balanced', '1')).toBe('balanced');
   });
 });

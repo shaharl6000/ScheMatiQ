@@ -92,6 +92,9 @@ import {
   WORKSPACE_UNIT_LIMIT,
   LEGACY_CELL_FORMATS_STORAGE_KEY,
   cellFormatsStorageKey,
+  LEGACY_COMPACT_ROWS_STORAGE_KEY,
+  ROW_DENSITY_STORAGE_KEY,
+  columnWidthsStorageKey,
 } from './constants';
 import { DataLoadErrorBanner } from './DataLoadErrorBanner';
 import { DataMissingBanner } from './DataMissingBanner';
@@ -107,6 +110,8 @@ import {
   formatCost,
   formatWorkspaceChromeStatus,
   isOffListValue,
+  nextRowDensity,
+  parseStoredRowDensity,
   patchDataCell,
   schemaFromLoadSession,
   selectionArea,
@@ -132,6 +137,7 @@ import { SpreadsheetSurface, type SheetSearchApi } from './SpreadsheetSurface';
 import type {
   CellFormatMap,
   CellUpdate,
+  RowDensity,
   SheetId,
   SheetSelection,
   TableDisplayOptions,
@@ -1443,17 +1449,90 @@ function Workspace() {
   // on screen -- the worst possible reading of "this project is gone".
   const [sessionMissing, setSessionMissing] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const [compactRows, setCompactRows] = useState<boolean>(() => {
-    try { return localStorage.getItem('workspace.compactRows') === '1'; } catch { return false; }
+  const [rowDensity, setRowDensityState] = useState<RowDensity>(() => {
+    try {
+      return parseStoredRowDensity(
+        localStorage.getItem(ROW_DENSITY_STORAGE_KEY),
+        localStorage.getItem(LEGACY_COMPACT_ROWS_STORAGE_KEY),
+      );
+    } catch {
+      return 'balanced';
+    }
   });
 
-  const toggleCompactRows = useCallback(() => {
-    setCompactRows((current) => {
-      const next = !current;
-      try { localStorage.setItem('workspace.compactRows', next ? '1' : '0'); } catch { /* private mode */ }
+  const setRowDensity = useCallback((next: RowDensity) => {
+    setRowDensityState(next);
+    try {
+      localStorage.setItem(ROW_DENSITY_STORAGE_KEY, next);
+      localStorage.removeItem(LEGACY_COMPACT_ROWS_STORAGE_KEY);
+    } catch { /* private mode */ }
+  }, []);
+
+  const cycleRowDensity = useCallback(() => {
+    setRowDensityState((current) => {
+      const next = nextRowDensity(current);
+      try {
+        localStorage.setItem(ROW_DENSITY_STORAGE_KEY, next);
+        localStorage.removeItem(LEGACY_COMPACT_ROWS_STORAGE_KEY);
+      } catch { /* private mode */ }
       return next;
     });
   }, []);
+
+  // Per-project manual column widths persisted across reloads so user drag-resizes
+  // override smart auto-sizing without leaking between different projects.
+  const [manualColumnWidths, setManualColumnWidths] = useState<Record<string, number>>({});
+  useEffect(() => {
+    if (!sessionId) {
+      setManualColumnWidths({});
+      return;
+    }
+    try {
+      const raw = localStorage.getItem(columnWidthsStorageKey(sessionId));
+      if (!raw) {
+        setManualColumnWidths({});
+        return;
+      }
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const clean: Record<string, number> = {};
+        for (const [k, v] of Object.entries(parsed)) {
+          if (typeof v === 'number' && Number.isFinite(v) && v >= 50 && v <= 1200) {
+            clean[k] = Math.round(v);
+          }
+        }
+        setManualColumnWidths(clean);
+      } else {
+        setManualColumnWidths({});
+      }
+    } catch {
+      setManualColumnWidths({});
+    }
+  }, [sessionId]);
+
+  const handleColumnResize = useCallback((columnKey: string, width: number) => {
+    const rounded = Math.round(width);
+    if (!Number.isFinite(rounded) || rounded < 50 || rounded > 1200) return;
+    setManualColumnWidths((prev) => {
+      if (prev[columnKey] === rounded) return prev;
+      const next = { ...prev, [columnKey]: rounded };
+      if (sessionId) {
+        try {
+          localStorage.setItem(columnWidthsStorageKey(sessionId), JSON.stringify(next));
+        } catch { /* private mode */ }
+      }
+      return next;
+    });
+  }, [sessionId]);
+
+  const resetColumnWidths = useCallback(() => {
+    setManualColumnWidths({});
+    if (sessionId) {
+      try {
+        localStorage.removeItem(columnWidthsStorageKey(sessionId));
+      } catch { /* private mode */ }
+    }
+  }, [sessionId]);
 
   // Must be the same stack the Ctrl/Cmd+Z shortcuts drive. These used to call
   // Handsontable's UndoRedo plugin, which is now disabled (undo={false} on the
@@ -1672,7 +1751,7 @@ function Workspace() {
   }, [setChatWidth, setIsChatCollapsed]);
   // Crossing the breakpoint resizes the grid without changing chatWidth, so the
   // revision has to carry it too or Handsontable keeps stale measurements.
-  const gridLayoutRevision = `${chatWidth}:${isStacked ? 'stacked' : 'split'}:${compactRows ? 'compact' : 'auto'}`;
+  const gridLayoutRevision = `${chatWidth}:${isStacked ? 'stacked' : 'split'}:${rowDensity}`;
   const reextractionPercent = Math.round((reextraction?.progress || 0) * 100);
   const bottombarStatus = reextraction
     ? `Re-extracting ${reextraction.columns.join(', ')} (${reextraction.processedDocuments}/${reextraction.totalDocuments || '?'} docs)`
@@ -1932,7 +2011,9 @@ function Workspace() {
         onNewProject={openNewProjectDialog}
         onImportProject={openImportPicker}
         sessionMissing={sessionMissing}
-        compactRows={compactRows}
+        rowDensity={rowDensity}
+        manualColumnWidths={manualColumnWidths}
+        onColumnResize={handleColumnResize}
         flatSortMode={flatSortMode}
         coloredColumns={coloredColumns}
         onInspectColumn={handleOpenColumnInspector}
@@ -2046,12 +2127,12 @@ function Workspace() {
         },
       },
       {
-        id: 'act-compact',
-        label: compactRows ? 'Switch to comfortable row height' : 'Switch to compact rows',
+        id: 'act-row-density',
+        label: `Cycle row height (current: ${rowDensity === 'compact' ? 'Compact' : rowDensity === 'expanded' ? 'Expanded' : 'Balanced'})`,
         group: 'Actions',
         icon: <Rows3 className="h-4 w-4" />,
         disabled: !hasProject,
-        onSelect: toggleCompactRows,
+        onSelect: cycleRowDensity,
       },
       {
         id: 'act-sort-mode',
@@ -2185,7 +2266,7 @@ function Workspace() {
 
     return items;
   }, [
-    compactRows,
+    rowDensity,
     documents?.documents,
     estimateCurrentCost,
     exportCurrentProject,
@@ -2207,7 +2288,7 @@ function Workspace() {
     sessionId,
     showSourcePanel,
     splitView,
-    toggleCompactRows,
+    cycleRowDensity,
     undoEdit,
   ]);
 
@@ -2236,7 +2317,10 @@ function Workspace() {
         onHome={() => navigate('/workspace')}
         onSearch={searchPage}
         onOpenCommandPalette={() => setCommandPaletteOpen(true)}
-        onToggleCompactRows={toggleCompactRows}
+        onCycleRowDensity={cycleRowDensity}
+        onSelectRowDensity={setRowDensity}
+        onResetColumnWidths={resetColumnWidths}
+        hasCustomColumnWidths={Object.keys(manualColumnWidths).length > 0}
         onKeyboardShortcuts={() => setShortcutsOpen(true)}
         onUndo={undoEdit}
         onRedo={redoEdit}
@@ -2250,7 +2334,7 @@ function Workspace() {
         onReportIssue={() => setReportOpen(true)}
         onCite={() => setCiteOpen(true)}
         rerunDisabled={!sessionId || !pendingRerunKind || rerunStarting}
-        compactRows={compactRows}
+        rowDensity={rowDensity}
         canUndo={historyCounts.undo > 0}
         canRedo={historyCounts.redo > 0}
         colorColumns={colorColumns}

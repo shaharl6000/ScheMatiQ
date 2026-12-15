@@ -14,7 +14,9 @@ import {
   useRef,
   useState,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { useParams } from 'react-router-dom';
+import { Check, Copy, X } from 'lucide-react';
 import { HotTable, type HotTableClass } from '@handsontable/react';
 import { registerAllModules } from 'handsontable/registry';
 import 'handsontable/styles/handsontable.min.css';
@@ -37,6 +39,8 @@ import { createFilterValueCountLabeler } from './filterValueCounts';
 import type { EditCommand } from './hooks/useEditHistory';
 
 import {
+  COL_WIDTH_PROVENANCE_MAX,
+  COL_WIDTH_PROVENANCE_MIN,
   EDITABLE_OBSERVATION_UNIT_FIELDS,
   SCHEMA_COLUMN_HEADER_TOOLTIPS,
   cellFormatKey,
@@ -44,6 +48,7 @@ import {
 } from './constants';
 import {
   SCHEMA_SPARE_ROW_FIELDS,
+  computeSmartColumnWidth,
   consumeSchemaSpareRowForCreate,
   createEmptySchemaSpareRowState,
   dataRowFormatIds,
@@ -68,6 +73,7 @@ import type {
   CellFormatMap,
   CellUpdate,
   PendingRerunKind,
+  RowDensity,
   SheetColumn,
   SheetId,
   SheetSelection,
@@ -113,6 +119,44 @@ function categoryHueBucket(raw: string): number {
   return Math.abs(hash) % 8;
 }
 
+function applyCellPropertyClasses(
+  td: HTMLTableCellElement,
+  cellProperties?: { className?: string; readOnly?: boolean; isSearchResult?: boolean; searchResultClass?: string },
+): void {
+  if (!cellProperties) return;
+  if (cellProperties.className) {
+    for (const cls of String(cellProperties.className).split(/\s+/)) {
+      if (cls) td.classList.add(cls);
+    }
+  }
+  if (cellProperties.readOnly) {
+    td.classList.add('htDimmed');
+  }
+  if (cellProperties.isSearchResult) {
+    td.classList.add(cellProperties.searchResultClass || 'htSearchResult');
+  }
+}
+
+function renderClampedTextCell(
+  _instance: unknown,
+  td: HTMLTableCellElement,
+  _row: number,
+  _col: number,
+  _prop: string | number,
+  value: unknown,
+  cellProperties?: { className?: string; readOnly?: boolean; isSearchResult?: boolean; searchResultClass?: string },
+): void {
+  applyCellPropertyClasses(td, cellProperties);
+  const text = value == null ? '' : String(value);
+  td.textContent = '';
+  if (!text) return;
+  const inner = document.createElement('div');
+  inner.className = 'workspace-cell-clamp';
+  inner.setAttribute('dir', 'auto');
+  inner.textContent = text;
+  td.appendChild(inner);
+}
+
 function renderCategoryPillCell(
   _instance: unknown,
   td: HTMLTableCellElement,
@@ -121,13 +165,19 @@ function renderCategoryPillCell(
   _prop: string | number,
   value: unknown,
   explicitBucket?: number,
+  cellProperties?: { className?: string; readOnly?: boolean; isSearchResult?: boolean; searchResultClass?: string },
 ): void {
+  applyCellPropertyClasses(td, cellProperties);
   const text = value == null ? '' : String(value).trim();
   td.textContent = '';
   if (!text) return;
   // Long prose shouldn't be wrapped in a tiny badge pill.
   if (text.length > 48) {
-    td.textContent = text;
+    const inner = document.createElement('div');
+    inner.className = 'workspace-cell-clamp';
+    inner.setAttribute('dir', 'auto');
+    inner.textContent = text;
+    td.appendChild(inner);
     return;
   }
   const bucket = explicitBucket !== undefined ? explicitBucket : categoryHueBucket(text);
@@ -190,7 +240,9 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
   onNewProject,
   onImportProject,
   sessionMissing,
-  compactRows,
+  rowDensity = 'balanced',
+  manualColumnWidths,
+  onColumnResize,
   flatSortMode,
   coloredColumns,
   onInspectColumn,
@@ -298,7 +350,9 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
   // of 194 rows on screen. Uniform heights avoid the drift the same way.
   // Session id is present in the URL but the backend cannot resolve it.
   sessionMissing?: boolean;
-  compactRows?: boolean;
+  rowDensity?: RowDensity;
+  manualColumnWidths?: Record<string, number>;
+  onColumnResize?: (columnKey: string, width: number) => void;
   // When true, disables visual cell merging on the Data sheet so Handsontable
   // column sorting works safely even when documents/units span multiple rows.
   flatSortMode?: boolean;
@@ -823,11 +877,12 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
       col: number,
       prop: string | number,
       value: unknown,
+      cellProperties?: { className?: string; readOnly?: boolean; isSearchResult?: boolean; searchResultClass?: string },
     ): void => {
       const text = value == null ? '' : String(value).trim();
       const colKey = typeof prop === 'string' ? prop : String(prop);
       const bucket = colValueBucketRef.current.get(colKey)?.get(text.toLowerCase());
-      renderCategoryPillCell(instance, td, row, col, prop, value, bucket);
+      renderCategoryPillCell(instance, td, row, col, prop, value, bucket, cellProperties);
     },
     [],
   );
@@ -1175,7 +1230,14 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
     ): void => {
       const hot = instance as any;
       const text = value == null ? '' : String(value);
-      td.textContent = text;
+      td.textContent = '';
+      if (text) {
+        const singleWrap = document.createElement('div');
+        singleWrap.className = 'workspace-cell-clamp';
+        singleWrap.setAttribute('dir', 'auto');
+        singleWrap.textContent = text;
+        td.appendChild(singleWrap);
+      }
       td.style.verticalAlign = 'top';
       if (activeSheet !== 'data' || flatSortMode) return;
 
@@ -1197,6 +1259,8 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
       wrap.style.gap = '4px';
 
       const nameEl = document.createElement('span');
+      nameEl.className = 'workspace-cell-clamp';
+      nameEl.setAttribute('dir', 'auto');
       nameEl.textContent = text;
       nameEl.style.fontWeight = '500';
       nameEl.style.wordBreak = 'break-word';
@@ -1301,6 +1365,57 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
     ];
   }, [schema?.observation_unit]);
 
+  const unitLabel = useMemo(
+    () =>
+      semanticGrid
+        ? (schema?.observation_unit?.name ? formatColumnName(schema.observation_unit.name) : 'Observation Unit')
+        : 'unit_name',
+    [schema?.observation_unit?.name, semanticGrid],
+  );
+
+  // Compute content-aware initial widths for Data-sheet columns while keeping
+  // the returned map referentially stable when appended rows produce the exact
+  // same widths (so `sheetColumns` / `hotColumns` do not churn during streaming).
+  const smartWidthsRef = useRef<Record<string, number>>({});
+  const smartColumnWidths = useMemo(() => {
+    if (activeSheet !== 'data') return smartWidthsRef.current;
+    const next: Record<string, number> = {
+      _row_name: computeSmartColumnWidth({
+        label: unitLabel,
+        values: dataRows.map((r) => r._row_name),
+        minWidth: COL_WIDTH_PROVENANCE_MIN,
+        maxWidth: COL_WIDTH_PROVENANCE_MAX,
+      }),
+      _source_document: computeSmartColumnWidth({
+        label: 'Source Document',
+        values: dataRows.map((r) => r._source_document),
+        minWidth: COL_WIDTH_PROVENANCE_MIN,
+        maxWidth: COL_WIDTH_PROVENANCE_MAX,
+      }),
+    };
+    for (const name of dataColumnNames) {
+      const colMeta = schemaColumns.find((c) => c.name === name);
+      const definition = colMeta?.definition?.trim();
+      next[name] = computeSmartColumnWidth({
+        label: columnDisplayLabel(name),
+        values: dataRows.map((r) => r[name]),
+        valueKind: colMeta?.value_kind,
+        allowedValues: colMeta?.allowed_values,
+        hasHeaderTooltip: Boolean(definition),
+      });
+    }
+    const prev = smartWidthsRef.current;
+    const nextKeys = Object.keys(next);
+    if (
+      nextKeys.length === Object.keys(prev).length &&
+      nextKeys.every((k) => prev[k] === next[k])
+    ) {
+      return prev;
+    }
+    smartWidthsRef.current = next;
+    return next;
+  }, [activeSheet, columnDisplayLabel, dataColumnNames, dataRows, schemaColumns, unitLabel]);
+
   const sheetColumns = useMemo((): SheetColumn[] => {
     if (activeSheet === 'schema') {
       return [
@@ -1349,11 +1464,19 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
 
     // Order the two provenance columns so the active grouping column is
     // leftmost (and carries the merge + badge renderer); the other follows.
-    const unitLabel = semanticGrid
-      ? (schema?.observation_unit?.name ? formatColumnName(schema.observation_unit.name) : 'Observation Unit')
-      : 'unit_name';
-    const unitNameCol = { key: '_row_name', label: unitLabel, width: 220, readOnly: true };
-    const sourceDocCol = { key: '_source_document', label: 'Source Document', width: 220, readOnly: true };
+    const unitNameCol = {
+      key: '_row_name',
+      label: unitLabel,
+      width: manualColumnWidths?._row_name ?? smartColumnWidths._row_name ?? 220,
+      readOnly: true,
+    };
+    const sourceDocCol = {
+      key: '_source_document',
+      label: 'Source Document',
+      width: manualColumnWidths?._source_document ?? smartColumnWidths._source_document ?? 220,
+      readOnly: true,
+      renderer: renderClampedTextCell,
+    };
     const groupCol = dataView === 'by_unit' ? unitNameCol : sourceDocCol;
     const otherCol = dataView === 'by_unit' ? sourceDocCol : unitNameCol;
 
@@ -1366,16 +1489,18 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
         const colMeta = schemaColumns.find((c) => c.name === name);
         const definition = colMeta?.definition?.trim();
         const isColored = Boolean(coloredColumns?.has(name));
+        const label = columnDisplayLabel(name);
+        const width = manualColumnWidths?.[name] ?? smartColumnWidths[name] ?? 190;
         return {
           key: name,
-          label: columnDisplayLabel(name),
-          width: 190,
+          label,
+          width,
           headerTooltip: definition || undefined,
-          ...(isColored ? { renderer: renderCategoryPill } : {}),
+          renderer: isColored ? renderCategoryPill : renderClampedTextCell,
         };
       }),
     ];
-  }, [activeSheet, dataColumnNames, columnDisplayLabel, schemaColumns, schema?.observation_unit?.name, semanticGrid, dataView, renderGroupCell, coloredColumns, renderCategoryPill]);
+  }, [activeSheet, dataColumnNames, columnDisplayLabel, schemaColumns, unitLabel, dataView, renderGroupCell, coloredColumns, renderCategoryPill, manualColumnWidths, smartColumnWidths]);
 
   const sheet = useMemo((): { rows: Record<string, any>[]; columns: SheetColumn[]; minSpareRows?: number } => {
     if (activeSheet === 'schema') {
@@ -1540,46 +1665,71 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
     } catch { /* instance may be mid-teardown */ }
   }, [extractingColumns, hotTableRef]);
 
-  // Recompute row heights in place when the compact-rows toggle flips.
+  const isCompactRows = rowDensity === 'compact';
+
+  // Recompute row heights in place when the row density changes.
   //
   // Compact mode swaps the row sizing strategy: `autoRowSize` (measure each
-  // row from its content) off and a fixed `rowHeights` on, and back again.
-  // The React wrapper pushes those two settings via updateSettings, but the
-  // AutoRowSize plugin keeps a per-row height cache that it does NOT clear when
-  // it is disabled, and Handsontable's row-header overlay keeps drawing from
-  // the stale cached heights. The result is the header gutter numbering one
-  // entry per *visual line* of a tall row instead of one per logical row, so
-  // the row numbers run far past the real row count and no longer line up with
-  // their rows (a grouped/merged view makes this most visible). Clearing the
-  // cache and forcing a full recompute + render realigns the header overlay
-  // with the actual row heights. Skip the initial mount: a freshly mounted
-  // table already sizes cleanly, and the key-based remount on sheet/view change
-  // covers those transitions.
-  const prevCompactRef = useRef(compactRows);
+  // row from its content) off and a fixed `rowHeights` on; Balanced and
+  // Expanded both use `autoRowSize`, with CSS line-clamping active in Balanced.
+  // AutoRowSize keeps a per-row height cache that it does NOT clear on mode
+  // switches, so clearing the cache and forcing a full recompute + render keeps
+  // the row-header overlay aligned with the actual row heights.
+  const prevRowDensityRef = useRef<RowDensity>(rowDensity);
   useEffect(() => {
-    if (prevCompactRef.current === compactRows) return;
-    prevCompactRef.current = compactRows;
+    if (prevRowDensityRef.current === rowDensity) return;
+    prevRowDensityRef.current = rowDensity;
 
     const hot = hotTableRef.current?.hotInstance;
     if (!hot) return;
 
     try {
       hot.updateSettings({
-        wordWrap: !compactRows,
-        autoRowSize: !compactRows,
-        rowHeights: compactRows ? COMPACT_ROW_HEIGHT : undefined,
+        wordWrap: !isCompactRows,
+        autoRowSize: !isCompactRows,
+        rowHeights: isCompactRows ? COMPACT_ROW_HEIGHT : undefined,
       });
       const autoRowSize = hot.getPlugin('autoRowSize');
       if (autoRowSize?.clearCache) {
         autoRowSize.clearCache();
-        if (!compactRows) {
+        if (!isCompactRows) {
           autoRowSize.calculateAllRowsHeight?.();
         }
       }
       hot.render();
       applyGroupMerges();
     } catch { /* instance may be mid-teardown */ }
-  }, [applyGroupMerges, compactRows, hotTableRef]);
+  }, [applyGroupMerges, isCompactRows, rowDensity, hotTableRef]);
+
+  // When the user clicks "Reset column widths", clear Handsontable's internal
+  // manualColumnResize cache so smart content-aware widths take effect at once.
+  const prevManualWidthsCountRef = useRef(Object.keys(manualColumnWidths ?? {}).length);
+  useEffect(() => {
+    const nextCount = Object.keys(manualColumnWidths ?? {}).length;
+    const wasCustomized = prevManualWidthsCountRef.current > 0;
+    prevManualWidthsCountRef.current = nextCount;
+    if (!wasCustomized || nextCount > 0) return;
+
+    const hot = hotTableRef.current?.hotInstance;
+    if (!hot) return;
+    try {
+      const resizePlugin = hot.getPlugin('manualColumnResize') as
+        | { clearManualSize?: (col: number) => void }
+        | null;
+      if (resizePlugin?.clearManualSize) {
+        for (let i = 0; i < sheetColumns.length; i += 1) {
+          resizePlugin.clearManualSize(i);
+        }
+      }
+      const autoRowSize = hot.getPlugin('autoRowSize');
+      if (autoRowSize?.clearCache) {
+        autoRowSize.clearCache();
+        if (!isCompactRows) autoRowSize.calculateAllRowsHeight?.();
+      }
+      hot.render();
+      applyGroupMerges();
+    } catch { /* instance may be mid-teardown */ }
+  }, [applyGroupMerges, hotTableRef, isCompactRows, manualColumnWidths, sheetColumns.length]);
 
   // Coalesce cell edit/clear toasts. Handsontable can split one visual clear
   // into several afterChange batches (e.g. a 1-cell batch plus the rest), which
@@ -2468,8 +2618,41 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
     [sheetColumns],
   );
 
+  // Ephemeral floating preview card for truncated cells in Compact / Balanced
+  // density modes. Never steals keyboard focus from Handsontable so arrow-key
+  // navigation keeps working smoothly.
+  const [cellPreview, setCellPreview] = useState<{
+    label: string;
+    text: string;
+    top: number;
+    left: number;
+  } | null>(null);
+  const [previewCopied, setPreviewCopied] = useState(false);
+
+  // Dismiss the preview on sheet / density / session change, Escape, or window resize.
+  useEffect(() => {
+    setCellPreview(null);
+  }, [activeSheet, rowDensity, sessionId, dataView]);
+
+  useEffect(() => {
+    if (!cellPreview) return;
+    setPreviewCopied(false);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setCellPreview(null);
+    };
+    const onResize = () => setCellPreview(null);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [cellPreview]);
+
   const hotHandlersRef = useRef({
     activeSheet,
+    rowDensity,
+    isCompactRows,
     sheetColumns,
     dataGrounding,
     syncHotTableDimensions,
@@ -2480,6 +2663,7 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
     handleBeforeRemoveCol,
     handleBeforeKeyDown,
     handleChanges,
+    onColumnResize,
     onEditEnd,
     onSelectionChange,
     onGroundingHighlight,
@@ -2489,6 +2673,8 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
   });
   hotHandlersRef.current = {
     activeSheet,
+    rowDensity,
+    isCompactRows,
     sheetColumns,
     dataGrounding,
     syncHotTableDimensions,
@@ -2499,6 +2685,7 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
     handleBeforeRemoveCol,
     handleBeforeKeyDown,
     handleChanges,
+    onColumnResize,
     onEditEnd,
     onSelectionChange,
     onGroundingHighlight,
@@ -2527,6 +2714,33 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
 
   const handleHotAfterScroll = useCallback(() => {
     hotHandlersRef.current.syncHeaderOverlayScroll();
+    setCellPreview((prev) => (prev ? null : prev));
+  }, []);
+
+  const handleHotAfterColumnResize = useCallback((newSize: number, column: number) => {
+    const h = hotHandlersRef.current;
+    if (h.activeSheet !== 'data' || column < 0 || !Number.isFinite(newSize)) return;
+    const hot = hotTableRef.current?.hotInstance;
+    const physicalCol = hot && typeof hot.toPhysicalColumn === 'function' ? hot.toPhysicalColumn(column) : column;
+    const colDef = h.sheetColumns[physicalCol];
+    if (colDef?.key) {
+      h.onColumnResize?.(colDef.key, newSize);
+    }
+    if (hot && !h.isCompactRows) {
+      try {
+        const autoRowSize = hot.getPlugin('autoRowSize');
+        if (autoRowSize?.clearCache) {
+          autoRowSize.clearCache();
+          autoRowSize.calculateAllRowsHeight?.();
+          hot.render();
+          h.applyGroupMerges();
+        }
+      } catch { /* instance may be mid-teardown */ }
+    }
+  }, [hotTableRef]);
+
+  const handleHotAfterBeginEditing = useCallback(() => {
+    setCellPreview(null);
   }, []);
 
   const handleHotBeforeViewRender = useCallback(() => {
@@ -2571,6 +2785,7 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
 
   const handleHotAfterDeselect = useCallback(() => {
     hotHandlersRef.current.onEditEnd();
+    setCellPreview(null);
   }, []);
 
   const handleHotAfterSelectionEnd = useCallback((row: number, col: number, row2: number, col2: number) => {
@@ -2579,17 +2794,56 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
       h.onSelectionChange(null);
       h.onGroundingHighlight?.(null);
       h.onFigureGrounding?.(null);
+      setCellPreview(null);
       return;
     }
     const fromRow = Math.min(row, row2);
+    const toRow = Math.max(row, row2);
     const fromCol = Math.min(col, col2);
+    const toCol = Math.max(col, col2);
     h.onSelectionChange({
       sheet: h.activeSheet,
       fromRow,
-      toRow: Math.max(row, row2),
+      toRow,
       fromCol,
-      toCol: Math.max(col, col2),
+      toCol,
     });
+
+    // Show a floating full-text preview card when a single truncated cell is
+    // selected in Compact or Balanced density mode.
+    if (h.activeSheet === 'data' && h.rowDensity !== 'expanded' && fromRow === toRow && fromCol === toCol) {
+      const hot = hotTableRef.current?.hotInstance;
+      const column = h.sheetColumns[fromCol];
+      const td = hot && typeof hot.getCell === 'function' ? (hot.getCell(fromRow, fromCol) as HTMLTableCellElement | null) : null;
+      const rawVal = hot && typeof hot.getDataAtCell === 'function' ? hot.getDataAtCell(fromRow, fromCol) : null;
+      const fullText = rawVal == null ? '' : String(rawVal).trim();
+      if (td && column && fullText) {
+        const contentEl = (td.querySelector('.workspace-cell-clamp') as HTMLElement | null) ?? td;
+        const isTruncated =
+          contentEl.scrollHeight > contentEl.clientHeight + 2 ||
+          contentEl.scrollWidth > contentEl.clientWidth + 2;
+        if (isTruncated) {
+          const rect = td.getBoundingClientRect();
+          const cardMaxWidth = Math.min(440, window.innerWidth - 24);
+          const cardEstHeight = 220;
+          const gap = 6;
+          const margin = 12;
+          let top = rect.bottom + gap;
+          if (top + cardEstHeight > window.innerHeight - margin && rect.top - gap - cardEstHeight >= margin) {
+            top = rect.top - gap - cardEstHeight;
+          }
+          top = Math.max(margin, Math.min(top, window.innerHeight - margin - 120));
+          const left = Math.max(margin, Math.min(rect.left, window.innerWidth - margin - cardMaxWidth));
+          setCellPreview({ label: column.label, text: fullText, top: Math.round(top), left: Math.round(left) });
+        } else {
+          setCellPreview(null);
+        }
+      } else {
+        setCellPreview(null);
+      }
+    } else {
+      setCellPreview(null);
+    }
 
     // Report the top-left cell's grounding excerpts so the source panel
     // can highlight every place the value came from (all marked; the
@@ -2716,7 +2970,8 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
     <div
       ref={setGridContainerRef}
       className="workspace-grid-surface h-full w-full min-h-0 min-w-0"
-      data-compact-rows={compactRows ? 'true' : undefined}
+      data-row-density={rowDensity}
+      data-compact-rows={isCompactRows ? 'true' : undefined}
       style={{
         '--workspace-table-font': displayOptions.fontFamily === 'Mono'
           ? 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace'
@@ -2754,9 +3009,9 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
         // out of place). AutoRowSize caches a stable per-row height from the
         // full row, so a row keeps its height at any scroll position. See
         // handsontable/handsontable#493, #1213, #5241.
-        wordWrap={!compactRows}
-        autoRowSize={!compactRows}
-        rowHeights={compactRows ? COMPACT_ROW_HEIGHT : undefined}
+        wordWrap={!isCompactRows}
+        autoRowSize={!isCompactRows}
+        rowHeights={isCompactRows ? COMPACT_ROW_HEIGHT : undefined}
         contextMenu={contextMenuConfig}
         filters
         dropdownMenu={dropdownMenuConfig}
@@ -2785,6 +3040,8 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
         beforeViewRender={handleHotBeforeViewRender}
         afterViewRender={handleHotAfterViewRender}
         afterColumnSort={handleHotAfterColumnSort}
+        afterColumnResize={handleHotAfterColumnResize}
+        afterBeginEditing={handleHotAfterBeginEditing}
         afterFilter={handleHotAfterFilter}
         beforeRemoveRow={handleHotBeforeRemoveRow}
         beforeRemoveCol={handleHotBeforeRemoveCol}
@@ -2796,6 +3053,51 @@ export const SpreadsheetSurface = memo(function SpreadsheetSurface({
         afterGetColHeader={handleHotAfterGetColHeader}
         cells={stableCells}
       />
+      {cellPreview &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="workspace-cell-preview-popover"
+            role="dialog"
+            aria-label={`Full value for ${cellPreview.label}`}
+            style={{ top: cellPreview.top, left: cellPreview.left }}
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <div className="workspace-cell-preview-header">
+              <span className="workspace-cell-preview-title" dir="auto">
+                {cellPreview.label}
+              </span>
+              <div className="workspace-cell-preview-actions">
+                <button
+                  type="button"
+                  className="workspace-cell-preview-btn"
+                  title="Copy full text"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(cellPreview.text).then(() => {
+                      setPreviewCopied(true);
+                      window.setTimeout(() => setPreviewCopied(false), 1500);
+                    }).catch(() => { /* clipboard unavailable */ });
+                  }}
+                >
+                  {previewCopied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                </button>
+                <button
+                  type="button"
+                  className="workspace-cell-preview-btn"
+                  title="Close (Esc)"
+                  aria-label="Close cell preview"
+                  onClick={() => setCellPreview(null)}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+            <div className="workspace-cell-preview-body" dir="auto">
+              {cellPreview.text}
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 });

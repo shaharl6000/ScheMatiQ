@@ -1,6 +1,7 @@
 // Top menu bar and formatting toolbar for the workspace spreadsheet chrome.
 // Parent: Workspace (index.tsx).
 
+import { Check } from 'lucide-react';
 import {
   AlignCenter,
   AlignLeft,
@@ -42,11 +43,19 @@ import { CellLegend } from './CellLegend';
 import { TABLE_FONT_OPTIONS, TABLE_FONT_SIZE_OPTIONS, WORKSPACE_MENUS } from './constants';
 import { OpenProjectPopover } from './OpenProjectPopover';
 import type {
+  RowDensity,
   TableDisplayOptions,
   TableTextAlign,
   WorkspaceMenuAction,
   WorkspaceMenuItem,
 } from './types';
+
+const ROW_DENSITY_META: Record<RowDensity, { label: string; description: string }> = {
+  compact: { label: 'Compact', description: 'Single line per row' },
+  balanced: { label: 'Balanced', description: 'Up to 4 lines per row' },
+  expanded: { label: 'Expanded', description: 'Full text height' },
+};
+const ROW_DENSITY_ORDER: RowDensity[] = ['compact', 'balanced', 'expanded'];
 
 // Record over TableTextAlign, so TypeScript rejects a new alignment that has
 // no label or icon. 'start' follows each cell's text direction, so it gets its
@@ -82,7 +91,10 @@ export function SpreadsheetChrome({
   onEstimateCost,
   onOpenChat,
   onSplitView,
-  onToggleCompactRows,
+  onCycleRowDensity,
+  onSelectRowDensity,
+  onResetColumnWidths,
+  hasCustomColumnWidths,
   onKeyboardShortcuts,
   onRunPendingEdits,
   onAddDocuments,
@@ -90,7 +102,7 @@ export function SpreadsheetChrome({
   onReportIssue,
   onCite,
   rerunDisabled,
-  compactRows,
+  rowDensity = 'balanced',
   canUndo,
   canRedo,
   onAddColumn,
@@ -123,7 +135,10 @@ export function SpreadsheetChrome({
   onEstimateCost: () => void;
   onOpenChat: () => void;
   onSplitView: () => void;
-  onToggleCompactRows: () => void;
+  onCycleRowDensity: () => void;
+  onSelectRowDensity: (density: RowDensity) => void;
+  onResetColumnWidths?: () => void;
+  hasCustomColumnWidths?: boolean;
   onKeyboardShortcuts: () => void;
   onRunPendingEdits: () => void;
   onAddDocuments: () => void;
@@ -132,7 +147,7 @@ export function SpreadsheetChrome({
   onReportIssue: () => void;
   onCite: () => void;
   rerunDisabled: boolean;
-  compactRows?: boolean;
+  rowDensity?: RowDensity;
   canUndo?: boolean;
   canRedo?: boolean;
   colorColumns?: Array<{ name: string; label: string }>;
@@ -157,7 +172,7 @@ export function SpreadsheetChrome({
     find: onSearch,
     openChat: onOpenChat,
     splitView: onSplitView,
-    toggleCompactRows: onToggleCompactRows,
+    cycleRowDensity: onCycleRowDensity,
     keyboardShortcuts: onKeyboardShortcuts,
     projectDetails: onProjectDetails,
     reextract: onRunPendingEdits,
@@ -429,18 +444,62 @@ export function SpreadsheetChrome({
           </PopoverContent>
         </Popover>
 
-        <button
-          className="workspace-toolbar-action"
-          type="button"
-          data-active={compactRows}
-          aria-pressed={Boolean(compactRows)}
-          onClick={onToggleCompactRows}
-          disabled={!canUseProjectActions}
-          title={compactRows ? 'Switch to comfortable auto-height rows' : 'Switch to compact single-line rows'}
-        >
-          <Rows3 className="h-3.5 w-3.5" />
-          <span>{compactRows ? 'Compact' : 'Comfortable'}</span>
-        </button>
+        <Popover>
+          <PopoverTrigger asChild>
+            <button
+              className="workspace-toolbar-action"
+              type="button"
+              data-active={rowDensity !== 'balanced'}
+              disabled={!canUseProjectActions}
+              title={`Row height: ${ROW_DENSITY_META[rowDensity].label} (${ROW_DENSITY_META[rowDensity].description})`}
+              aria-label={`Row density: ${ROW_DENSITY_META[rowDensity].label}`}
+            >
+              <Rows3 className="h-3.5 w-3.5" />
+              <span>{ROW_DENSITY_META[rowDensity].label}</span>
+              <ChevronDown className="h-3 w-3 opacity-60" />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent align="start" className="w-56 p-1.5">
+            <div className="px-2 py-1 text-[11px] font-semibold text-muted-foreground">
+              Row height
+            </div>
+            {ROW_DENSITY_ORDER.map((density) => {
+              const meta = ROW_DENSITY_META[density];
+              const active = rowDensity === density;
+              return (
+                <button
+                  key={density}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={active}
+                  onClick={() => onSelectRowDensity(density)}
+                  className={`flex w-full items-start gap-2 rounded px-2 py-1.5 text-left text-xs transition-colors ${
+                    active ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/60'
+                  }`}
+                >
+                  <Check className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${active ? 'opacity-100' : 'opacity-0'}`} />
+                  <span className="flex flex-col">
+                    <span className="font-medium leading-tight">{meta.label}</span>
+                    <span className="text-[11px] text-muted-foreground">{meta.description}</span>
+                  </span>
+                </button>
+              );
+            })}
+            {hasCustomColumnWidths && onResetColumnWidths && (
+              <>
+                <div className="my-1 border-t border-border" />
+                <button
+                  type="button"
+                  onClick={onResetColumnWidths}
+                  className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                >
+                  <RotateCw className="h-3.5 w-3.5 shrink-0" />
+                  <span>Reset column widths</span>
+                </button>
+              </>
+            )}
+          </PopoverContent>
+        </Popover>
 
         {colorColumns && coloredColumns && onToggleColoredColumn && onSetAllColoredColumns && (
           <Popover>
