@@ -555,28 +555,33 @@ export function schemaFromLoadSession(session: VisualizationSession | null): Sch
 export function statusFromLoadSession(session: VisualizationSession | null): ScheMatiQStatus | null {
   if (!session) return null;
   const completed = session.status === 'completed' || session.status === 'schema_extracted';
-  // status='processing' on an UPLOAD-type session only happens mid schema
-  // rediscovery (see /load/rediscover) — a plain import never reaches it (it
-  // uses 'processing_documents'). The raw status string otherwise reads as an
-  // internal state name, not something meant for the bottom-bar step label or
-  // the project-details "Current step" row, both of which read current_step
-  // directly.
+  const isSchemaReady = session.status === 'schema_ready';
+  // status='processing' or 'schema_ready' on an UPLOAD-type session only happens
+  // mid schema rediscovery (see /load/rediscover) — a plain import never reaches
+  // them (it uses 'processing_documents'). Mirror backend get_status(), which
+  // maps SCHEMA_READY -> 'processing' so the stepper, Stop button, and live
+  // row_completed updates stay active during extraction before promotion.
+  const normalizedStatus = isSchemaReady ? 'processing' : session.status;
   const currentStep = completed
     ? 'Imported project loaded'
-    : session.status === 'processing'
-      ? 'Rediscovering schema…'
-      : session.status;
+    : isSchemaReady
+      ? 'Extracting values'
+      : session.status === 'processing'
+        ? 'Rediscovering schema…'
+        : session.status;
   return {
     session_id: session.id,
-    status: session.status,
+    status: normalizedStatus,
     progress: completed ? 1 : 0,
     current_step: currentStep,
     steps_completed: completed ? 1 : 0,
     total_steps: 1,
-    schema_completed: Boolean(session.columns?.length),
+    schema_completed: isSchemaReady || Boolean(session.columns?.length),
     columns_discovered: session.columns?.length || 0,
     total_documents: session.statistics?.total_documents || session.metadata?.uploaded_documents?.length || 0,
-    processed_documents: session.metadata?.processed_documents || session.statistics?.total_documents || 0,
+    processed_documents: isSchemaReady
+      ? (session.metadata?.processed_documents ?? 0)
+      : (session.metadata?.processed_documents || session.statistics?.total_documents || 0),
   };
 }
 
