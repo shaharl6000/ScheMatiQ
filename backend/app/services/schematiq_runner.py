@@ -895,6 +895,29 @@ class ScheMatiQRunner(WebSocketBroadcasterMixin):
             # Save and broadcast schema
             self._save_schema_to_session(session_id, discovered_schema, schematiq_config, schema_evolution)
 
+            session_after_schema = self.session_manager.get_session(session_id)
+            schema_completed_payload: Dict[str, Any] = {
+                "query": schematiq_config["query"],
+                "columns": (
+                    [col.model_dump() for col in session_after_schema.columns]
+                    if session_after_schema and session_after_schema.columns
+                    else []
+                ),
+                "total_columns": len(discovered_schema.columns),
+                # Lets clients stay off the Extraction stage when the run
+                # skips it (schema-only, query-only, or an empty schema).
+                "extraction_pending": bool(
+                    discovered_schema.columns
+                    and has_documents
+                    and not schematiq_config.get("skip_value_extraction", False)
+                ),
+            }
+            if session_after_schema and session_after_schema.observation_unit:
+                schema_completed_payload["observation_unit"] = (
+                    session_after_schema.observation_unit.model_dump()
+                )
+            await self.broadcast_schema_completed(session_id, schema_completed_payload)
+
             await update_progress("Schema Discovery: Complete", 1.0, {
                 "columns_discovered": len(discovered_schema.columns)
             })

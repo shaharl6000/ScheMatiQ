@@ -5,10 +5,14 @@ import { schemaAPI } from '@/services/api';
 import webSocketService from '@/services/websocket';
 import type {
   PaginatedData,
+  ProgressData,
   ReextractionCompletedData,
   ReextractionFailedData,
   ReextractionProgressData,
   ReextractionStartedData,
+  RowCompletionData,
+  ScheMatiQStatus,
+  SchemaCompletionData,
   WebSocketMessage,
 } from '@/types';
 
@@ -25,6 +29,7 @@ type UseWorkspaceSocketOptions = {
   refreshSilent: () => Promise<void> | void;
   setActiveSheet: (sheet: SheetId) => void;
   setReextraction: Dispatch<SetStateAction<WorkspaceReextractionState | null>>;
+  setStatus?: Dispatch<SetStateAction<ScheMatiQStatus | null>>;
   toast: (props: {
     title: string;
     description?: string;
@@ -55,6 +60,7 @@ export function useWorkspaceSocket({
   refreshSilent,
   setActiveSheet,
   setReextraction,
+  setStatus,
   toast,
   onReextractionStart,
   onReextractionSettled,
@@ -338,7 +344,9 @@ export function useWorkspaceSocket({
       // surfaces the skipped-documents banner. Use the full refresh here.
       if (
         message.type === 'completed' ||
-        message.type === 'reprocessing_completed'
+        message.type === 'reprocessing_completed' ||
+        message.type === 'stopped' ||
+        message.type === 'error'
       ) {
         // An empty schema finishes "successfully" with an empty table. Say why,
         // so the user knows to rephrase instead of waiting for rows.
@@ -356,10 +364,64 @@ export function useWorkspaceSocket({
         return;
       }
 
+      if (message.type === 'progress') {
+        const progressData = message.data as ProgressData | undefined;
+        const stepLower = (progressData?.current_step || '').toLowerCase();
+        const details = progressData?.details as Record<string, unknown> | undefined;
+        const schemaFinished =
+          stepLower.includes('extracting') ||
+          stepLower.includes('value extraction') ||
+          (stepLower.includes('schema') && stepLower.includes('complete'));
+
+        if (schemaFinished) {
+          setStatus?.((current) =>
+            current
+              ? {
+                  ...current,
+                  schema_completed: true,
+                  columns_discovered:
+                    typeof details?.columns_discovered === 'number'
+                      ? details.columns_discovered
+                      : current.columns_discovered,
+                  total_documents:
+                    typeof details?.total_documents === 'number'
+                      ? details.total_documents
+                      : current.total_documents,
+                }
+              : current,
+          );
+          void refresh({ silent: true });
+          return;
+        }
+
+        void refreshSilent();
+        return;
+      }
+
+      if (message.type === 'row_completed') {
+        // row_completed is also sent by chat merge/rename (no row_index) and by
+        // the add-documents upload processor (status 'processing_documents',
+        // row_index is a row position). Only the main pipeline's extraction
+        // carries a document count while status is 'processing'.
+        const rowData = message.data as RowCompletionData | undefined;
+        if (rowData && typeof rowData.row_index === 'number') {
+          setStatus?.((current) =>
+            current && current.status === 'processing'
+              ? {
+                  ...current,
+                  schema_completed: true,
+                  processed_documents: rowData.row_index ?? current.processed_documents,
+                  total_documents: rowData.total_rows ?? current.total_documents,
+                }
+              : current,
+          );
+        }
+        void refreshSilent();
+        return;
+      }
+
       if (
-        message.type === 'progress' ||
         message.type === 'cell_extracted' ||
-        message.type === 'row_completed' ||
         message.type === 'reprocessing_progress'
       ) {
         void refreshSilent();
@@ -372,8 +434,22 @@ export function useWorkspaceSocket({
         return;
       }
 
+      if (message.type === 'schema_completed') {
+        const schemaData = message.data as SchemaCompletionData | undefined;
+        setStatus?.((current) =>
+          current
+            ? {
+                ...current,
+                schema_completed: true,
+                columns_discovered: schemaData?.total_columns ?? current.columns_discovered,
+              }
+            : current,
+        );
+        void refresh({ silent: true });
+        return;
+      }
+
       if (
-        message.type === 'schema_completed' ||
         message.type === 'schema_updated' ||
         message.type === 'schema_progress' ||
         message.type === 'observation_unit_definition_updated'
@@ -399,6 +475,7 @@ export function useWorkspaceSocket({
     sessionId,
     setActiveSheet,
     setReextraction,
+    setStatus,
     settleOperation,
     toast,
   ]);

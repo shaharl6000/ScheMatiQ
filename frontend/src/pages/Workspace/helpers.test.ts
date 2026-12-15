@@ -34,11 +34,19 @@ import {
   recordSchemaSpareRowEdit,
   rollbackSchemaSpareRowCreate,
   selectedCellScope,
+  statusFromLoadSession,
   categoryAllowedKeys,
   isOffListValue,
 } from './helpers';
 import type { SheetColumn } from './types';
-import type { ColumnInfo, DataRow, PaginatedData, ScheMatiQStatus, SchemaData } from '@/types';
+import type {
+  ColumnInfo,
+  DataRow,
+  PaginatedData,
+  ScheMatiQStatus,
+  SchemaData,
+  VisualizationSession,
+} from '@/types';
 
 const sheetColumns: SheetColumn[] = [
   { key: '_row_name' } as SheetColumn,
@@ -526,5 +534,39 @@ describe('formatSheetColHeader', () => {
   it('gives a tooltip header label dir="auto"', () => {
     const html = formatSheetColHeader({ key: 'k', label: 'תאריך', headerTooltip: 'Date of ruling' });
     expect(html).toContain('<span class="workspace-col-header-label" dir="auto">תאריך</span>');
+  });
+});
+
+describe('statusFromLoadSession', () => {
+  it('normalizes schema_ready to processing during imported-project rediscovery extraction', () => {
+    const session = {
+      id: 'upload-1',
+      type: 'load',
+      status: 'schema_ready',
+      columns: [{ name: 'colA' }, { name: 'colB' }] as ColumnInfo[],
+      statistics: {
+        total_rows: 10,
+        total_columns: 2,
+        total_documents: 10,
+        completeness: 100,
+        column_stats: [],
+      },
+      metadata: {
+        source: 'upload',
+        created: '2026-12-15T10:00:00Z',
+        last_modified: '2026-12-15T10:05:00Z',
+        processed_documents: 0,
+      },
+    } as VisualizationSession;
+
+    const status = statusFromLoadSession(session);
+    expect(status).not.toBeNull();
+    expect(status?.status).toBe('processing');
+    expect(status?.schema_completed).toBe(true);
+    expect(status?.current_step).toBe('Extracting values');
+    expect(status?.columns_discovered).toBe(2);
+    expect(status?.total_documents).toBe(10);
+    // Must not fall back to stale statistics.total_documents (10) when extraction is at 0.
+    expect(status?.processed_documents).toBe(0);
   });
 });
