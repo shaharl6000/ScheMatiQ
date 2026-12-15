@@ -381,6 +381,112 @@ of a different composition will fix it.
 
 Tests: `backend/tests/test_nes_negative_sources.py`.
 
+## 4d. Every row the predictor table ignores, and why (audit, 2026-12-14)
+
+2618 rows; **634 train (438 label 1, 196 label 0) and 1984 are ignored**, in two layers.
+
+**Layer 1 - 1465 rows never got a label** (`label_group`, written by `label_row`):
+
+| why | rows | with a peptide | proteins | verdict |
+|---|---|---|---|---|
+| source is a prediction tool | 512 | 383 | 227 | by design - never trainable |
+| predicted only | 299 | 170 | 130 | by design |
+| negative candidate: not CRM1 export - check by hand | 260 | 33 | 37 | needs a hand check; 88% have no peptide |
+| **verdict Proven NES, class does not agree** (70 `NES in doubt + Proven NES` + 55 `no class + Proven NES`) | 125 | 80 | 63 | **the largest recoverable positive pool** |
+| no class + Not tested | 94 | 20 | 15 | untested |
+| NES in doubt + Contradicted | 33 | 27 | 25 | contradicted |
+| exported, no CRM1 evidence | 32 | 23 | 24 | exported by some route, CRM1 unproven |
+| the rest (12 groups, each <= 20) | 110 | ~25 | - | untested, contradicted, empty |
+
+**Layer 2 - 519 rows carry a label and `dedupe` still drops them:**
+
+| why | rows | 1 / 0 | proteins | can it be recovered |
+|---|---|---|---|---|
+| no NES peptide in ScheMatiQ | 222 | 155 / 67 | 68 | **95 yes** - they have both a protein sequence and ScheMatiQ coordinates (69 with a coordinate span inside 8-25); the other 127 have no UniProt match at all (Rev, nucleophosmin, viral proteins) |
+| duplicate of row N | 185 | 148 / 37 | 133 | no - the same NES twice |
+| overlaps row N with the same label | 93 | 81 / 12 | 64 | no - one NES, two papers' boundaries |
+| conflicting labels for the same NES | 16 | 10 / 6 | 6 | by hand (FEALMRMLDWLGYRT, VKKQFEELTL, LALKLAGLDI, LPSPLASLTL, MVLTREELVI, QQQQLFLQLQILS) |
+| the NES of row N with a mutation | 3 | 0 / 3 | 3 | no, by design (section 4b) |
+
+**The four rules doing the work**, in `label_row` and `dedupe`: boundaries must not come from a prediction
+tool; the experimental verdict must agree with the NESdb class; a positive needs CRM1 evidence (the NES's
+own column or the protein-level one); and the peptide must be **read from the paper**, not sliced out of the
+protein sequence by the coordinates - because the coordinates may be numbered on another isoform and, unlike
+a variant record, nothing names a residue to check the slice against.
+
+Biggest thing left on the table: the 95 coordinate-rebuildable rows plus the 80 peptide-bearing
+`Proven NES` rows = **~175 labelled rows, about +28% on the 634**, two thirds of them positive.
+
+## 4e. How accurate are the ScheMatiQ coordinates, and can the missing peptides be rebuilt (2026-12-14)
+
+Section 4d counted 95 labelled rows that are refused only because no peptide was printed, although they
+carry ScheMatiQ coordinates and a protein sequence. Whether they can be let in turns on one number nobody
+had measured: how often do those coordinates point at the right residues. Three measurements, all
+read-only - `coord_accuracy.py`, `uniprot_nes_check.py`, `rebuild_from_coordinates.py`, none of which
+touches the pipeline.
+
+**1. Graded against the verified peptide.** 1377 rows have both a peptide that `place_in_sequence`
+confirmed and ScheMatiQ coordinates, so the coordinates can be marked:
+
+| | rows | share |
+|---|---|---|
+| exact on both ends | 1011 | **73.4%** |
+| start within 1 residue | 1158 | 84.1% |
+| overlap >= 8 aa | 1199 | **87.1%** |
+| overlap >= 4 aa | 1295 | 94.0% |
+| no overlap at all | 77 | **5.6%** |
+
+Median start offset 0, and 0 at the upper quartile too; the mean (-17.8) is dragged by a tail of 3.3% with
+an offset over 50 residues. **That tail is one identifiable class: numbering inside a mature viral chain.**
+Flavivirus NS5 is off by -2490, potyvirus NIb by -2357, nonstructural protein 2 by -535, dystrophin by
+-3081 (short isoform against long). The paper numbers the mature protein, UniProt numbers the polyprotein.
+
+**2. Cross-checked against UniProt's own NES annotations** (`ft_motif` + `ft_region`, descriptions matching
+nuclear export; 131 of 724 accessions carry one, 18.1%). Read the calibration row first:
+
+| graded | overlap >= 8 aa | 95% CI |
+|---|---|---|
+| the verified peptide itself - the ceiling | 247/387 = **64%** | [59%, 68%] |
+| the same rows by ScheMatiQ coordinates | 194/332 = 58% | [53%, 64%] |
+| the 95 rows, coordinates only | 12/23 = 52% | [33%, 71%] |
+
+**UniProt is not ground truth here**: even a peptide verified in the sequence misses its annotation 36% of
+the time. Every no-overlap case inspected is either a *second* NES in the same protein (topoisomerase II
+alpha 1054-1066 against UniProt's 1018-1028, ABL 1109-1118 against 1090-1100, SENP2 143-155 against
+317-332) or one of our own wide regions (169-662, 315-488). So the 52% is 81% of the ceiling and its
+interval covers the verified rows' 58%: no difference is measurable, and UniProt can adjudicate only 24% of
+the rows anyway.
+
+**3. Rebuilding the peptide.** Slicing `protein_sequence[start-1:end]` for the 1372 known-peptide rows
+reproduces the printed peptide **exactly in 67.1%** of them, and in 77.1% one string contains the other.
+Applied to the 95:
+
+| outcome | rows | label 1 / 0 |
+|---|---|---|
+| rebuilt, span inside 8-25 | 69 | 49 / 20 |
+| dropped: span over 25 aa - a region, not an NES | 22 | 13 / 9 |
+| dropped: span under 8 aa | 4 | 2 / 2 |
+
+Of the 69, **24 overlap a row already in training** by >= 4 aa (21 with the same label - `dedupe` would drop
+them as duplicates - and 3 with the opposite label, which would need a hand verdict). **45 are genuinely new
+segments** (30 positive, 15 negative) on 33 proteins and 31 split groups, and 31 of them are on proteins
+with no training row at all, which is the valuable kind. At the measured 67% / 77% that is roughly 30 right,
+10 partly right and 10 wrong windows.
+
+**The polyprotein worry does not apply to these rows.** Exactly **1 of the 95** sits on a multi-chain UniProt
+entry (HCV core protein P27954), so the class that produces the -2490 offsets is absent here. A remap that
+matches the row's protein name to a UniProt `Chain` feature was written and measured: it touched 13 of the
+1372 validation rows and moved exact matches from 3 to 5, and it changed none of the 95. **Not worth
+building into the pipeline** - the one HCV row is a hand check or a deletion, not a mechanism.
+
+Phi content of the rebuilt peptides (median 5, >= 3 in 93%) is recorded as a **diagnostic only**. It must
+never become the acceptance filter: the model is trained on the hydrophobic pattern, so accepting rows for
+looking hydrophobic would inject the label.
+
+Files: `rebuilt_95_rows_checked.csv` (every row with its rebuilt window, provenance and overlap with
+training), `coord_graded_rows.csv` (the 1377 graded rows), `uniprot_features_cache.json`,
+`uniprot_chains_cache.json`.
+
 ## 5. A tree model on the hydrophobic pattern
 
 ```
@@ -597,6 +703,114 @@ Two things worth keeping from it:
 
 Tests: `backend/tests/test_nes_flanks.py` - the coordinate arithmetic (an off-by-one would put the first
 NES residue in its own flank), the short-flank cases at either terminus, and the overlap counter.
+
+## 5e-bis. Which clusters the model gets right, and the one it does not (2026-12-14)
+
+Scores: the adopted run (`--aaindex --esm --accessibility --model ens --out`), so every train row carries
+its out-of-fold score and every test row the score from the single fit on train. Sliced by the k-means
+clusters `cluster_nes_features.py` wrote (they never saw a label, so slicing by them leaks nothing) and by
+the MMseqs clusters of the split.
+
+| ESM-2 cluster | n | positives | median pLDDT | median RSA | out-of-fold AUC (train) | pooled |
+|---|---|---|---|---|---|---|
+| 2 | 140 | 78% | 47.7 | 0.632 | **0.813** | 0.795 |
+| 0 | 67 | 78% | 92.2 | 0.469 | 0.766 | 0.747 |
+| 1 | 362 | 69% | 91.0 | 0.292 | 0.669 | 0.680 |
+| 3 | 65 | 43% | 94.2 | 0.184 | **0.558** | 0.610 |
+
+Cluster 2 is disordered and exposed - pLDDT 47.7 is below AlphaFold's own confidence floor - and it is the
+easiest. Cluster 3 is the mirror: well-ordered, buried, short (median 10 aa), the only cluster where
+negatives outnumber positives, and **the model is at chance inside it**. It does not score it randomly: it
+pushes the whole cluster down (positives 0.365, negatives 0.305), so it has learned that these segments
+are unlike an NES and cannot then tell which of them is one.
+
+The clusters only name the effect; burial measures it, with no clustering in the way. Pooled AUC by the
+fraction of the segment's residues that are buried:
+
+| buried fraction | n | positives | AUC |
+|---|---|---|---|
+| 0.0-0.3 | 264 | 77% | 0.752 `[0.675, 0.817]` |
+| 0.3-0.6 | 131 | 60% | 0.692 `[0.598, 0.778]` |
+| 0.6-1.0 | 123 | 58% | **0.579** `[0.474, 0.681]` |
+
+The 116 rows with no AlphaFold structure at all score 0.725, so this is burial, not missing data. Read it
+against section 5f: accessibility was adopted because it is a strong feature, and this is the other face of
+the same fact - the model's discrimination largely **is** exposure, so where every candidate is buried it
+has little left to say. This is [[nes-burial-hypothesis-tested]] arriving from the other direction.
+
+What does *not* separate: the AAindex clusters (k=7) run 0.665-0.742 out-of-fold, the sequence+position
+clusters (k=2) 0.690 vs 0.723 - both inside the fold spread (per-fold 0.735 / 0.766 / 0.700 / 0.661, test
+0.745), so nothing below about 0.07 should be read as a difference. Nor does family size: MMseqs singletons
+score 0.705, clusters of 2-3 0.651, clusters of 4 and up 0.750 - a protein family the model has never seen
+is not harder, and the big families are slightly easier because that is where the measured negatives sit.
+
+Per protein, 36 split groups have >= 4 rows and both labels; the median within-group AUC is 0.764. Ordered
+worst first: Phosphoprotein 0.000 (4 rows), MoKA 0.000 (6), BMAL1 0.333 (4), ZO-2 0.333 (4),
+selenocysteine-specific elongation factor 0.500 (5), huntingtin 0.625 (6), alpha-tubulin 0.650 (12). Perfect
+on DNA topoisomerase II alpha (14 rows, 3 positive), APC, NRF2, E2F4, RIP3. MoKA sits in cluster 3.
+
+Reproduce with `cluster_perf.py` / `slice_perf.py` as run on 2026-12-14; both are short scripts over the
+`--out` CSV joined to `<table>_clusters.csv` and `<table>_accessibility.csv`.
+
+## 5e-ter. Trying to fix the buried slice - and what 99 rows cannot settle (2026-12-14)
+
+Section 5e-bis found the model at chance on the buried segments. The slice holds **99 train rows, 59 of
+them positive**. Everything below is 5 independent fold assignments (split groups whole) over those rows,
+every arm scored on the same buried held-out rows. `xgb` and `ens` were both run, because they disagree.
+
+| trained on | features | xgb | ens |
+|---|---|---|---|
+| generalist, every train row | 439 | 0.615 +/- 0.022 | 0.579 +/- 0.025 |
+| generalist, every train row | 47 base | 0.597 +/- 0.029 | 0.610 +/- 0.018 |
+| specialist, buried rows only | 47 base | 0.535 +/- 0.059 | **0.648 +/- 0.051** |
+| specialist, buried rows only | 47 + accessibility | 0.538 +/- 0.082 | 0.640 +/- 0.037 |
+| generalist + the buried NESs' mutants (107) | 47 base | **0.672 +/- 0.012** | 0.624 +/- 0.013 |
+| specialist + the buried NESs' mutants | 47 base | 0.609 +/- 0.013 | 0.644 +/- 0.026 |
+| generalist + every variant (886) | 47 base | 0.608 +/- 0.008 | 0.594 +/- 0.013 |
+| buried rows duplicated 4x | 439 | 0.624 +/- 0.022 | 0.583 +/- 0.024 |
+
+**Where the two models agree** - take these: the 16 accessibility columns *hurt inside the slice* (they are
+near-constant there: every candidate is buried), so the base 47 beat the full 439 for `ens` and the
+accessibility arm loses in both; throwing in **all** 886 variants does not help, as section 4b already
+found; the slice tops out near 0.62-0.67 however it is trained, against 0.75 on the exposed rows; and the
+best arm per model beats that model's own full generalist by 0.04-0.07.
+
+**Where they disagree** - do not build on these: a specialist on the buried rows is the best thing `ens`
+can do (+0.069 over its generalist) and the worst thing `xgb` can do (-0.062); the buried NESs' 107 mutants
+are worth +0.075 to `xgb` and +0.014 to `ens`. Combining the two helps neither. With 74 buried rows in a
+training fold and a per-arm sd that reaches 0.08, the choice of model is worth as much as the choice of
+training set, which is what a slice this small looks like.
+
+**The scarcity hypothesis, tested directly.** A learning curve - every exposed row kept, a growing fraction
+of the 99 buried ones added:
+
+| buried train rows given | xgb | ens |
+|---|---|---|
+| 0% | 0.580 +/- 0.026 | 0.595 +/- 0.023 |
+| 25% | 0.593 +/- 0.047 | 0.597 +/- 0.035 |
+| 50% | 0.591 +/- 0.037 | 0.583 +/- 0.028 |
+| 75% | 0.611 +/- 0.019 | 0.583 +/- 0.020 |
+| 100% | 0.614 +/- 0.017 | 0.582 +/- 0.019 |
+
+`xgb` rises and has not flattened; `ens` is flat, with a slight downward drift. A matched-count control -
+hold out 99 buried and 99 non-buried rows, then give one group back - says the same thing twice over: xgb
+0.568 base / 0.599 with the buried / 0.586 with as many non-buried; ens 0.574 / 0.572 / 0.593. **So "there
+are not enough NESs that look like this" is not established under the model we use**, and a buried training
+row is not demonstrably worth more than any other row.
+
+**Where more such rows could come from**, counted on the 2026-12-13 corpus, in case the question is reopened:
+107 variant rows sit on 40 of the 123 buried NESs (30 positive, 77 negative) and need no curation;
+116 trainable rows carry no AlphaFold measurement at all (83 have no model in the database, 32 no UniProt
+match), which at the measured 23.7% buried rate hides perhaps 28 more - labels we already own, waiting on a
+structure from ESMFold or the PDB; 177 curated papers with a local PDF have not been extracted
+(0.77 rows/paper, so ~26 buried, ~15 of them positive); 1148 more local PDFs are unverified PubMed
+candidates, only 42 with NES in the title. Of the 109 buried table rows with no label, 20 of the 27 in a
+positive NESdb class come from a prediction tool and are refused by design, leaving about 7; the 519
+labelled-but-untrainable rows hold 38 buried rows and every one is a duplicate or an overlap of a buried
+NES already in. Reporter carriers would add buried *negatives*, which is not the short side, and the Kirli
+set is the only protein-level evaluation there is - training on it would spend the measurement.
+
+Scripts as run: `buried_experiment.py`, `buried_experiment2.py`, `buried_variants.py`, `buried_combo.py`.
 
 ## 5f. AlphaFold accessibility as a FEATURE - adopted
 
@@ -1262,6 +1476,131 @@ Tests: `backend/tests/test_why_the_model_stalls.py` - the easy negatives must av
 segment of their protein (a random window that landed on a real NES would be a mislabelled positive and
 would quietly deflate the contrast this section rests on), take their lengths from the positives, and
 carry their protein's split group so the grouped folds still hold.
+
+## 5j. Refilling a rejected column: phosphorylation, and which of the others could follow
+
+```
+python backend/scripts/nes_dataset/nes_phospho_features.py <predictor table CSV> \
+    --uniprot --cache phospho_cache.json --evaluate --repeats 5 [--aaindex ... --esm ... --accessibility ...]
+```
+
+`leakage_check.py` rejected the ScheMatiQ columns as features because *how full a cell is* predicts the
+label. That is a statement about where a value came from, not about what it means, which raises a fair
+question: could a rejected column be **refilled from a label-blind source** until its blanks carry
+nothing? This section answers it for one column and sorts the rest.
+
+### What the blanks are actually worth
+
+Filled-ness alone, over the 1153 labelled rows of the export, as a predictor of the label:
+
+| column | filled, positives | filled, negatives | AUC of emptiness alone |
+|---|---|---|---|
+| Crm1 Dependence Of This Nes | 88% | 4% | **0.919** |
+| Experimentally Validated Nes Sequence | 75% | 5% | 0.850 |
+| Contradictory Evidence | 7% | 73% | 0.828 |
+| Non Functional Tested Segment | 2% | 65% | 0.814 |
+| Mutations In Nes Blocking Export | 68% | 5% | 0.813 |
+| Experimental Evidence For Crm1 Mediated Export | 99% | 43% | 0.778 |
+| Evolutionary Conservation Of Nes | 45% | 18% | 0.634 |
+| Nearby Nes Candidate Within 6 Residues | 29% | 55% | 0.628 |
+| Nes Buried In Protein Structure | 17% | 3% | 0.566 |
+| **Phosphorylation Sites** | **19%** | **13%** | **0.533** |
+
+14 of 40 columns have an emptiness that beats AUC 0.60 on its own. The rejection was right.
+
+### The three kinds, because only one of them can be refilled
+
+**Properties of the candidate.** True of the segment whoever looks, so an outside source can supply them
+for every row and for a peptide nobody has seen. These are the refillable ones - and one has already
+been done: `Nes Buried In Protein Structure` was 17%/3% filled and is now the AlphaFold accessibility
+block of 5f, computed for every row, worth **+0.019 AUC and 47% -> 34% carrier false positives**. That is
+the proof the idea works, and the reason the rest were worth checking. `Disorder Propensity` is also
+already covered, since pLDDT is in that same block.
+
+**Properties of the experiment** - `Crm1 Dependence Of This Nes`, `Reporter Sufficiency Test`,
+`Nes Variants Tested`, `Mutation Experiment Level`, `Variant Numbering Basis`. These describe what the
+experimenters did. **At prediction time there is no experiment**, so there is nothing to fill them from
+and no value they could take; they are unusable whatever their blanks look like, and the top of the table
+above shows what happens if that is forgotten.
+
+**The label, restated** - `Nes Verdict`, `Nesdb Classification`, `Experimentally Validated Nes Sequence`,
+`Non Functional Tested Segment`, `Contradictory Evidence`, `Crm1 Binding Affinity`. Never, under any
+filling.
+
+A column is safe when **the same label-blind procedure produces its value for every candidate** - not
+when the blanks are gone. Imputing one of the bottom two kinds would remove the emptiness signal and
+leave the worse one.
+
+### Phosphorylation, done both ways
+
+`Phosphorylation Sites` is the least leaky column in the table (0.533) and the most plausible biologically
+- phosphorylation around a CRM1 NES modulates export both ways, blocking it from inside the hydrophobic
+core and often helping it from just outside (NFAT, p53, FOXO, Cdc25). It is also filled for only 19% of
+rows, so as reported it is useless. Two sources refill it, kept apart because their safety differs:
+
+**Kinase consensus motifs** (CK2, CDK, proline-directed, PKA, AKT, GSK3, CK1, tyrosine) are a pure
+function of the sequence - available for any novel peptide, identical at training and inference,
+label-blind by construction, no network. They give up truth: a consensus match is a site a kinase *could*
+use.
+
+**UniProt curated MOD_RES**, 401 accessions fetched and cached, 230 of them (57%) carrying at least one
+phosphosite. Real evidence, but annotation density measures how hard a protein has been studied, which is
+the shape of thing that scored AUC 0.640 in 5g.5. So the script prints the study-bias check before it
+prints any gain:
+
+| indicator, used alone | AUC |
+|---|---|
+| protein has ANY annotated phosphosite | 0.514 |
+| number of annotated phosphosites | 0.513 |
+| annotated sites within 30 aa of the NES | 0.547 |
+
+**Clean** - and worth understanding why, since it is the one leak check in this file that passes. Our
+negatives come from the same NES papers as our positives, so both classes sit on equally well-studied
+proteins and the study bias is shared rather than split. That is the difference from database membership,
+where a curated entry means *validated* and the asymmetry is the whole point.
+
+Each feature is the distance to the nearest site on the N side and on the C side kept apart (they do
+opposite things, so one unsigned distance would average them away), counts within 5, 15 and 30 residues,
+sites inside the segment, and site density over the protein. Every column is filled for every row whose
+peptide can be located - 19% becomes 100%, which was the thing to test.
+
+### And it does not help
+
+| block | dim | out-of-fold | paired gain |
+|---|---|---|---|
+| base (sequence + position) | 47 | 0.600 ± 0.012 | |
+| base + phospho: kinase motifs only | 121 | 0.587 ± 0.018 | **-0.013 ± 0.013** |
+| base + phospho: UniProt only | 56 | 0.605 ± 0.014 | +0.004 ± 0.010 |
+| base + phospho: both | 130 | 0.587 ± 0.017 | -0.013 ± 0.014 |
+| full (439) | 439 | 0.700 ± 0.019 | |
+| full + phospho: UniProt only | 448 | 0.697 ± 0.029 | -0.004 ± 0.010 |
+| full + phospho: both | 522 | 0.698 ± 0.025 | -0.003 ± 0.008 |
+
+The 9-column UniProt block is +0.004 ± 0.010, so width is not the excuse this time either - it is simply
+noise. The 74 motif columns cost what 5e's flanks cost, for the same reason.
+
+So the refilling worked and the feature did not, and 5i says why that was the likely outcome: a negative
+here is a segment someone assayed because it looked like an NES, and phosphorylation context is another
+property that a convincing-looking segment has about as often as a working one. The method is the
+transferable part - **refill from a label-blind source, prove the study-bias indicator is at chance, then
+measure** - and `nes_phospho_features.py` is the worked example of it.
+
+### What is left worth refilling
+
+Of the candidate-property columns, accessibility and disorder are done and phosphorylation is now
+measured. **`Evolutionary Conservation Of Nes` is the one real remaining candidate**: filled for 45% of
+positives against 18% of negatives (emptiness AUC 0.634, so the reported version is badly leaky), it is
+not derivable from anything currently in the table, it needs an MSA rather than a lookup, and a genuine
+NES ought to be better conserved than a segment that merely looks like one. `Nearby Nes Candidate Within
+6 Residues` is computable too and carries the only inverted gap in the table (29% of positives against
+55% of negatives), which is interesting enough to be suspicious - it most likely records that papers
+discuss neighbouring candidates when the tested one failed, in which case it belongs to the experiment
+kind and not to this list.
+
+Tests: `backend/tests/test_nes_phospho_features.py` - the motif reports the acceptor residue rather than
+the match start, every kinase's regex group is checked against 400 random residues, N-side and C-side
+distances keep their signs, an absent side is NaN and not 0, the study-bias indicators are named `prov_`
+so the pipeline drops them by name, and a warm cache does not touch the network.
 
 ## 6. Checks
 
