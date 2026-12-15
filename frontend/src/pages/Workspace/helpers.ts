@@ -19,6 +19,8 @@ import type {
 import { extractDisplayValue } from '@/components/DataTable/utils/valueUtils';
 
 import {
+  COL_WIDTH_MAX,
+  COL_WIDTH_MIN,
   OBSERVATION_UNIT_FIELD_TOOLTIPS,
   SCHEMA_COLUMN_HEADER_INFO_ICON,
   WORKSPACE_DEFAULT_ADVANCED,
@@ -27,6 +29,7 @@ import type {
   CellFormat,
   CellUpdate,
   DocumentSourceInput,
+  RowDensity,
   SheetColumn,
   SheetSelection,
   WorkspaceMessage,
@@ -888,4 +891,106 @@ export function isOffListValue(value: unknown, allowedKeys: Set<string>): boolea
     return key !== '' && !allowedKeys.has(key);
   });
 }
+
+const NOT_FOUND_PLACEHOLDER_RE = /^not\s*found$/i;
+
+export interface SmartColumnWidthOptions {
+  label: string;
+  values: Array<string | null | undefined>;
+  valueKind?: string | null;
+  allowedValues?: string[] | null;
+  hasHeaderTooltip?: boolean;
+  minWidth?: number;
+  maxWidth?: number;
+  sampleLimit?: number;
+}
+
+/**
+ * Compute an initial pixel width for a data column from its header and a P85
+ * sample of its non-empty cell values. Short/categorical columns stay compact
+ * instead of wasting horizontal space, while long prose columns widen up to
+ * `maxWidth` so they wrap into far fewer lines.
+ */
+export function computeSmartColumnWidth({
+  label,
+  values,
+  valueKind,
+  allowedValues,
+  hasHeaderTooltip = false,
+  minWidth = COL_WIDTH_MIN,
+  maxWidth = COL_WIDTH_MAX,
+  sampleLimit = 100,
+}: SmartColumnWidthOptions): number {
+  const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
+
+  // Header floor: label width + sort/filter dropdown button + optional info icon.
+  const headerCharPx = 7.4;
+  const headerChrome = 48 + (hasHeaderTooltip ? 20 : 0);
+  const headerWidth = clamp(Math.ceil(label.trim().length * headerCharPx + headerChrome), minWidth, Math.min(240, maxWidth));
+
+  // Collect up to `sampleLimit` meaningful non-empty cell lengths.
+  const lengths: number[] = [];
+  for (let i = 0; i < values.length && lengths.length < sampleLimit; i += 1) {
+    const raw = values[i];
+    if (raw == null) continue;
+    const trimmed = String(raw).trim();
+    if (!trimmed || NOT_FOUND_PLACEHOLDER_RE.test(trimmed)) continue;
+    lengths.push(trimmed.length);
+  }
+
+  // Before data arrives, fall back to schema allowed_values when present so
+  // categorical columns already size sensibly during initial load.
+  if (lengths.length === 0 && Array.isArray(allowedValues) && allowedValues.length > 0) {
+    for (const v of allowedValues) {
+      const trimmed = String(v ?? '').trim();
+      if (trimmed) lengths.push(trimmed.length);
+    }
+  }
+
+  if (lengths.length === 0) {
+    return Math.round(headerWidth);
+  }
+
+  lengths.sort((a, b) => a - b);
+  const p85Index = Math.min(lengths.length - 1, Math.floor(0.85 * (lengths.length - 1)));
+  const p85 = lengths[p85Index];
+
+  let contentWidth: number;
+  if (p85 <= 20) {
+    // Short categorical / identifier / numeric values: keep tight.
+    contentWidth = Math.ceil(p85 * 7.4 + 34);
+  } else if (p85 <= 70) {
+    // Medium phrases: interpolate smoothly from ~182px up to ~270px.
+    contentWidth = Math.ceil(182 + ((p85 - 20) / 50) * 88);
+  } else {
+    // Long prose: widen toward maxWidth so wrapped height drops sharply.
+    const extra = Math.min(1, (p85 - 70) / 180);
+    contentWidth = Math.ceil(270 + extra * (maxWidth - 270));
+  }
+
+  if (valueKind === 'number' || valueKind === 'date') {
+    contentWidth = Math.min(contentWidth, 170);
+  }
+
+  return Math.round(clamp(Math.max(headerWidth, contentWidth), minWidth, maxWidth));
+}
+
+export const ROW_DENSITY_ORDER: readonly RowDensity[] = ['compact', 'balanced', 'expanded'];
+
+export function nextRowDensity(current: RowDensity): RowDensity {
+  const idx = ROW_DENSITY_ORDER.indexOf(current);
+  return ROW_DENSITY_ORDER[(idx + 1) % ROW_DENSITY_ORDER.length];
+}
+
+export function parseStoredRowDensity(
+  storedDensity: string | null,
+  legacyCompact: string | null,
+): RowDensity {
+  if (storedDensity === 'compact' || storedDensity === 'balanced' || storedDensity === 'expanded') {
+    return storedDensity;
+  }
+  if (legacyCompact === '1') return 'compact';
+  return 'balanced';
+}
+
 

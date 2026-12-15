@@ -62,6 +62,16 @@ export const SHEETS: Array<{ id: SheetId; label: string; group: 'structure' | 'a
 // Row height used when compact rows are on. Matches the 12px table font and
 // category pills with tight single-line padding.
 export const COMPACT_ROW_HEIGHT = 26;
+export const BALANCED_MAX_LINES = 4;
+export const ROW_DENSITY_STORAGE_KEY = 'workspace.rowDensity';
+export const LEGACY_COMPACT_ROWS_STORAGE_KEY = 'workspace.compactRows';
+export const columnWidthsStorageKey = (sessionId: string) => `workspace.colWidths.${sessionId}`;
+
+export const COL_WIDTH_MIN = 96;
+export const COL_WIDTH_MAX = 360;
+export const COL_WIDTH_DEFAULT = 190;
+export const COL_WIDTH_PROVENANCE_MIN = 120;
+export const COL_WIDTH_PROVENANCE_MAX = 260;
 
 export const WORKSPACE_MENUS: WorkspaceMenu[] = [
   {
@@ -92,7 +102,7 @@ export const WORKSPACE_MENUS: WorkspaceMenu[] = [
     items: [
       { label: 'Open chat', action: 'openChat', requiresProject: true },
       { label: 'Split view', action: 'splitView', requiresProject: true },
-      { label: 'Toggle compact rows', action: 'toggleCompactRows', requiresProject: true },
+      { label: 'Cycle row density', action: 'cycleRowDensity', requiresProject: true },
       { label: 'Project details', action: 'projectDetails', requiresProject: true },
     ],
   },

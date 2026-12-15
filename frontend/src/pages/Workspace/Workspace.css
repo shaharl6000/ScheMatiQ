@@ -1078,6 +1078,103 @@
   line-height: 20px;
 }
 
+.workspace-hot .handsontable .workspace-cell-clamp {
+  unicode-bidi: plaintext;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.workspace-grid-surface[data-row-density="compact"] .workspace-hot .handsontable .workspace-cell-clamp {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 20px;
+}
+
+.workspace-grid-surface[data-row-density="balanced"] .workspace-hot .handsontable .workspace-cell-clamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-height: calc(1.45em * 4);
+}
+
+.workspace-grid-surface[data-row-density="expanded"] .workspace-hot .handsontable .workspace-cell-clamp {
+  white-space: normal;
+  overflow: visible;
+}
+
+.workspace-cell-preview-popover {
+  position: fixed;
+  z-index: 60;
+  width: min(440px, calc(100vw - 24px));
+  max-height: 300px;
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--popover));
+  color: hsl(var(--popover-foreground));
+  box-shadow: 0 10px 28px -6px rgba(15, 23, 42, 0.22), 0 4px 10px -4px rgba(15, 23, 42, 0.12);
+  overflow: hidden;
+}
+
+.workspace-cell-preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid hsl(var(--border));
+  background: hsl(var(--muted) / 0.55);
+}
+
+.workspace-cell-preview-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: hsl(var(--muted-foreground));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-cell-preview-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.workspace-cell-preview-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: hsl(var(--muted-foreground));
+  cursor: pointer;
+}
+
+.workspace-cell-preview-btn:hover {
+  background: hsl(var(--accent));
+  color: hsl(var(--accent-foreground));
+}
+
+.workspace-cell-preview-body {
+  padding: 10px 12px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  user-select: text;
+  unicode-bidi: plaintext;
+}
+
 .workspace-hot .handsontable .handsontableInput {
   unicode-bidi: plaintext;
   text-align: start;

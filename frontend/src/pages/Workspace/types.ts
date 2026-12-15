@@ -19,7 +19,7 @@ export type WorkspaceMenuAction =
   | 'find'
   | 'openChat'
   | 'splitView'
-  | 'toggleCompactRows'
+  | 'cycleRowDensity'
   | 'projectDetails'
   | 'reextract'
   | 'addDocuments'
@@ -91,6 +91,7 @@ export type PendingChatAction = {
 
 export type TableFontFamily = 'Inter' | 'Arial' | 'Georgia' | 'Mono';
 export type TableTextAlign = 'start' | 'left' | 'center' | 'right';
+export type RowDensity = 'compact' | 'balanced' | 'expanded';
 
 export type TableDisplayOptions = {
   fontFamily: TableFontFamily;
