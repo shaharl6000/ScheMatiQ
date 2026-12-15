@@ -388,6 +388,62 @@ describe('useWorkspaceSocket re-extraction lifecycle and polling fallback', () =
     expect(refresh).toHaveBeenCalledTimes(2);
   });
 
+  it('ignores row_completed from chat merge/rename and from non-pipeline statuses', () => {
+    const refresh = jest.fn().mockResolvedValue(undefined);
+    const refreshSilent = jest.fn().mockResolvedValue(undefined);
+    let currentStatus = null as ScheMatiQStatus | null;
+
+    function Harness() {
+      const [reextraction, setReextraction] = useState<WorkspaceReextractionState | null>(null);
+      const [status, setStatus] = useState<ScheMatiQStatus | null>({
+        session_id: 'session-idle',
+        status: 'processing_documents',
+        progress: 0.5,
+        current_step: 'processing_documents',
+        steps_completed: 0,
+        total_steps: 1,
+        schema_completed: false,
+        columns_discovered: 3,
+        total_documents: 4,
+        processed_documents: 1,
+      });
+      currentStatus = status;
+      useWorkspaceSocket({
+        sessionId: 'session-idle',
+        reextraction,
+        refresh,
+        refreshSilent,
+        setActiveSheet: jest.fn(),
+        setReextraction,
+        setStatus,
+        toast: jest.fn(),
+      });
+      return null;
+    }
+
+    act(() => {
+      root.render(<Harness />);
+    });
+
+    act(() => {
+      // Upload processor: row_index is a row position, status is not 'processing'.
+      emitWs({
+        type: 'row_completed',
+        data: { row_index: 57, total_rows: 4, completed_at: '2026-12-15T11:00:00Z' },
+      });
+      // Chat merge/rename: no row_index at all.
+      emitWs({
+        type: 'row_completed',
+        data: { operation: 'merge_units', target_unit: 'x' } as unknown as WebSocketMessage['data'],
+      });
+    });
+
+    expect(currentStatus?.schema_completed).toBe(false);
+    expect(currentStatus?.processed_documents).toBe(1);
+    expect(currentStatus?.total_documents).toBe(4);
+    expect(refreshSilent).toHaveBeenCalledTimes(2);
+  });
+
   it('also transitions status to Extraction on progress("Extracting values") even if schema_completed was missed', () => {
     const refresh = jest.fn().mockResolvedValue(undefined);
     const refreshSilent = jest.fn().mockResolvedValue(undefined);

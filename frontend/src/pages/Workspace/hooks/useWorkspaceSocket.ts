@@ -399,10 +399,14 @@ export function useWorkspaceSocket({
       }
 
       if (message.type === 'row_completed') {
+        // row_completed is also sent by chat merge/rename (no row_index) and by
+        // the add-documents upload processor (status 'processing_documents',
+        // row_index is a row position). Only the main pipeline's extraction
+        // carries a document count while status is 'processing'.
         const rowData = message.data as RowCompletionData | undefined;
-        if (rowData) {
+        if (rowData && typeof rowData.row_index === 'number') {
           setStatus?.((current) =>
-            current
+            current && current.status === 'processing'
               ? {
                   ...current,
                   schema_completed: true,

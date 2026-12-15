@@ -477,9 +477,10 @@ const ScheMatiQMonitor: React.FC<ScheMatiQMonitorProps> = ({
           columnsDiscovered: schemaData?.total_columns || prev.columnsDiscovered,
           isComplete: true
         }));
-        // Don't advance to extraction phase if this is a schema-only run;
-        // the completed event will arrive shortly and set processingState to 'completed'.
-        if (!schemaOnly) {
+        // Don't advance to extraction phase if this run skips extraction
+        // (schema-only, no documents, or an empty schema); the completed event
+        // will arrive shortly and set processingState to 'completed'.
+        if (!schemaOnly && schemaData?.extraction_pending !== false) {
           setProcessingState('extraction');
         }
 

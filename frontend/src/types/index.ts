@@ -331,6 +331,8 @@ export interface SchemaCompletionData {
   columns: ColumnInfo[];
   total_columns: number;
   observation_unit?: ObservationUnitInfo;
+  // False when the run skips value extraction after schema discovery.
+  extraction_pending?: boolean;
 }
 
 export interface RowCompletionData {

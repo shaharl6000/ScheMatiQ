@@ -904,6 +904,13 @@ class ScheMatiQRunner(WebSocketBroadcasterMixin):
                     else []
                 ),
                 "total_columns": len(discovered_schema.columns),
+                # Lets clients stay off the Extraction stage when the run
+                # skips it (schema-only, query-only, or an empty schema).
+                "extraction_pending": bool(
+                    discovered_schema.columns
+                    and has_documents
+                    and not schematiq_config.get("skip_value_extraction", False)
+                ),
             }
             if session_after_schema and session_after_schema.observation_unit:
                 schema_completed_payload["observation_unit"] = (
