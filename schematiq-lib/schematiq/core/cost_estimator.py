@@ -33,7 +33,16 @@ from datetime import date, datetime, timezone
 import logging
 import tiktoken
 from importlib import resources as importlib_resources
-from schematiq.core.model_specs import ModelNames
+from schematiq.core.model_specs import ModelNames, get_model_spec
+
+
+def _is_value_extraction_retriever_disabled() -> bool:
+    """Read DISABLE_RETRIEVER lazily to avoid a circular import at module load."""
+    try:
+        from schematiq.value_extraction.config.constants import DISABLE_RETRIEVER
+        return bool(DISABLE_RETRIEVER)
+    except ImportError:
+        return True
 
 # Load tiktoken encoder (use gpt-4o as baseline - close enough for all models)
 try:
@@ -300,6 +309,35 @@ def get_estimation_constants() -> Dict[str, int]:
     return config.get("estimation_constants", {})
 
 
+def _thinking_tokens_for_phase(
+    provider: str,
+    model: str,
+    phase: str,
+    constants: Dict[str, Any],
+) -> int:
+    """Estimate billed thinking tokens per call for a pipeline phase.
+
+    Gemini bills thinking tokens at the output rate. Models without thinking
+    support incur 0. On Gemini 3.x models (``uses_thinking_level=True``), even
+    value-extraction calls that pass ``thinking_budget=0`` map to
+    ``thinking_level="low"`` and still emit thinking tokens.
+    """
+    spec = get_model_spec(provider, model)
+    if not spec.supports_thinking:
+        return 0
+    if phase == "schema_discovery":
+        return int(constants.get("schema_discovery_thinking_tokens", 1000))
+    if phase == "observation_unit":
+        return int(constants.get("observation_unit_thinking_tokens", 600))
+    if phase == "unit_identification":
+        return int(constants.get("unit_identification_thinking_tokens", 800))
+    if phase == "value_extraction":
+        if spec.uses_thinking_level:
+            return int(constants.get("value_extraction_thinking_tokens", 500))
+        return 0
+    return 0
+
+
 @dataclass
 class PhaseEstimate:
     """Cost estimate for a single phase (schema discovery or value extraction)."""
@@ -427,8 +465,8 @@ def estimate_schema_discovery_cost(
         # Retriever returns k passages per document in the batch
         # Each passage is typically 200-500 tokens (based on retriever.passage_words setting)
         passage_tokens = constants.get("retrieval_passage_avg_tokens", 250)
-        # Retriever queries each doc in batch and returns k passages total
-        content_tokens_per_batch = retrieval_k * passage_tokens * batch_size
+        per_doc_tokens = min(avg_doc_tokens, retrieval_k * passage_tokens) if avg_doc_tokens > 0 else retrieval_k * passage_tokens
+        content_tokens_per_batch = per_doc_tokens * batch_size
     else:
         # No retriever: entire document content is sent
         content_tokens_per_batch = avg_doc_tokens * batch_size
@@ -448,15 +486,21 @@ def estimate_schema_discovery_cost(
     # - Response with 1-3 new columns: ~200-600 tokens
     # - Response with many columns (rare): ~1000+ tokens
     # 
-    # Conservative estimate: 300 tokens average (most batches add 0-2 columns)
+    # Conservative estimate: 300 tokens average (most batches add 0-2 columns),
+    # plus billed thinking tokens for thinking-enabled models.
     avg_output_tokens = constants.get("schema_discovery_avg_output_tokens", 300)
-    output_tokens_per_call = min(avg_output_tokens, max_output_tokens or 4096)
+    schema_thinking_tokens = _thinking_tokens_for_phase(provider, model, "schema_discovery", constants)
+    output_tokens_per_call = min(avg_output_tokens + schema_thinking_tokens, max_output_tokens or 4096)
     
     # Add observation unit discovery (separate call with different prompt)
-    obs_unit_input = (_OBSERVATION_UNIT_PROMPT_TOKENS or 600) + query_tokens_estimate + (
-        retrieval_k * constants.get("retrieval_passage_avg_tokens", 250) if has_retriever else avg_doc_tokens
+    obs_unit_content = (
+        min(avg_doc_tokens, retrieval_k * constants.get("retrieval_passage_avg_tokens", 250))
+        if has_retriever and avg_doc_tokens > 0
+        else (retrieval_k * constants.get("retrieval_passage_avg_tokens", 250) if has_retriever else avg_doc_tokens)
     )
-    obs_unit_output = 200  # Observation unit response is typically small
+    obs_unit_input = (_OBSERVATION_UNIT_PROMPT_TOKENS or 600) + query_tokens_estimate + obs_unit_content
+    obs_unit_thinking_tokens = _thinking_tokens_for_phase(provider, model, "observation_unit", constants)
+    obs_unit_output = 200 + obs_unit_thinking_tokens  # Observation unit response + thinking
     
     # Total tokens
     total_input = (input_tokens_per_call * num_batches) + obs_unit_input
@@ -484,7 +528,8 @@ def estimate_value_extraction_cost(
     has_observation_units: bool = True,
     query: str = "",
     column_def_tokens: Optional[int] = None,
-    document_token_counts: Optional[List[int]] = None
+    document_token_counts: Optional[List[int]] = None,
+    use_retriever: Optional[bool] = None,
 ) -> PhaseEstimate:
     """
     Estimate cost for value extraction phase.
@@ -553,9 +598,25 @@ def estimate_value_extraction_cost(
     # Query context
     query_tokens = count_tokens(query)
     
-    # Retrieved passages for extraction
-    passage_tokens = constants.get("retrieval_passage_avg_tokens", 250)
-    retrieved_content_tokens = retrieval_k * passage_tokens
+    # Document content sent per call:
+    # When DISABLE_RETRIEVER is enabled (the default in value_extraction), both
+    # unit identification and per-unit extraction send the full document fitted
+    # to the model's context window rather than k retrieved passages or a 4k cap.
+    effective_use_retriever = (
+        (not _is_value_extraction_retriever_disabled())
+        if use_retriever is None
+        else use_retriever
+    )
+    context_window = int(pricing.get("context_window", 1_048_576))
+    max_doc_content = max(1, context_window - 4096)
+    full_doc_content = min(avg_doc_tokens, max_doc_content)
+
+    if effective_use_retriever:
+        passage_tokens = constants.get("retrieval_passage_avg_tokens", 250)
+        retrieved_budget = retrieval_k * passage_tokens
+        retrieved_content_tokens = min(avg_doc_tokens, retrieved_budget) if avg_doc_tokens > 0 else retrieved_budget
+    else:
+        retrieved_content_tokens = full_doc_content
     
     # Input per extraction call
     extraction_input_per_call = (
@@ -565,13 +626,12 @@ def estimate_value_extraction_cost(
         retrieved_content_tokens
     )
     
-    # Unit identification input (if applicable)
+    # Unit identification input (if applicable) — always receives full document text
+    # fitted to context_window (paper_processor.py identify_observation_units).
     unit_id_input_per_call = 0
     if has_observation_units:
         unit_id_prompt_tokens = _UNIT_IDENTIFICATION_PROMPT_TOKENS or 800
-        # Unit ID gets more document content (not just retrieved passages)
-        unit_id_content = min(avg_doc_tokens, 4000)  # Capped for context window
-        unit_id_input_per_call = unit_id_prompt_tokens + unit_id_content
+        unit_id_input_per_call = unit_id_prompt_tokens + full_doc_content
     
     # === OUTPUT TOKENS CALCULATION ===
     # Based on observed extraction responses:
@@ -581,13 +641,17 @@ def estimate_value_extraction_cost(
     # 
     # Per column with value: ~40 tokens
     # Expected columns with values: num_columns * 0.7
+    # Plus billed thinking tokens (Gemini bills thinking tokens at the output rate).
     tokens_per_column = constants.get("tokens_per_extracted_column", 40)
     fill_rate = constants.get("value_extraction_fill_rate", 0.7)
+    extraction_thinking_tokens = _thinking_tokens_for_phase(provider, model, "value_extraction", constants)
     extraction_output_per_call = int(num_columns * fill_rate * tokens_per_column)
-    extraction_output_per_call = max(100, min(extraction_output_per_call, max_output_tokens or 4096))
+    extraction_output_per_call = max(100, extraction_output_per_call) + extraction_thinking_tokens
+    extraction_output_per_call = min(extraction_output_per_call, max_output_tokens or 4096)
     
-    # Unit identification output
-    unit_id_output = 200 if has_observation_units else 0
+    # Unit identification output + thinking
+    unit_id_thinking_tokens = _thinking_tokens_for_phase(provider, model, "unit_identification", constants) if has_observation_units else 0
+    unit_id_output = (200 + unit_id_thinking_tokens) if has_observation_units else 0
     
     # Total tokens
     total_input = (extraction_input_per_call * extraction_calls)
@@ -721,7 +785,8 @@ def estimate_schematiq_cost(
         has_observation_units=True,  # Most schemas use observation units
         query=query,
         column_def_tokens=initial_schema_tokens,
-        document_token_counts=document_token_counts
+        document_token_counts=document_token_counts,
+        use_retriever=has_retriever and not _is_value_extraction_retriever_disabled(),
     )
     
     # Calculate totals

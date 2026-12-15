@@ -150,7 +150,19 @@
     "_fill_rate_note": "Fraction of columns that typically have extractable values per document",
     
     "tokens_per_extracted_column": 40,
-    "_extraction_output_note": "Each column value ~40 tokens: answer (~10) + 1-2 excerpt quotes (~30)"
+    "_extraction_output_note": "Each column value ~40 tokens: answer (~10) + 1-2 excerpt quotes (~30)",
+
+    "schema_discovery_thinking_tokens": 1000,
+    "_schema_thinking_note": "Average thinking tokens per schema discovery batch call for thinking-enabled models (thinking_budget=2048 -> Gemini 3.x low)",
+
+    "observation_unit_thinking_tokens": 600,
+    "_observation_unit_thinking_note": "Average thinking tokens for observation unit discovery call (thinking_budget=1024)",
+
+    "unit_identification_thinking_tokens": 800,
+    "_unit_id_thinking_note": "Average thinking tokens per document unit-identification call (thinking_budget=1024)",
+
+    "value_extraction_thinking_tokens": 500,
+    "_extraction_thinking_note": "Average thinking tokens per extraction call on Gemini 3.x models where thinking_budget=0 maps to thinking_level='low'"
   }
 }
 
