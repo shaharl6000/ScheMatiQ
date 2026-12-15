@@ -954,6 +954,7 @@ function Workspace() {
     refreshSilent: refreshSilentThrottled,
     setActiveSheet,
     setReextraction,
+    setStatus,
     toast,
     onReextractionStart,
     onReextractionSettled,

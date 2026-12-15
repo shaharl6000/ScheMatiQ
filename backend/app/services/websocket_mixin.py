@@ -154,3 +154,20 @@ class WebSocketBroadcasterMixin:
             "data": observation_unit_data
         }
         await self.websocket_manager.broadcast_to_session(session_id, message)
+
+    async def broadcast_schema_completed(
+        self,
+        session_id: str,
+        schema_data: Dict[str, Any]
+    ):
+        """Broadcast schema discovery completion event via WebSocket.
+
+        Sent right after schema discovery persists the discovered columns so
+        clients transition immediately from the Schema stage to Extraction.
+        """
+        message = {
+            "type": "schema_completed",
+            "timestamp": datetime.now().isoformat(),
+            "data": schema_data
+        }
+        await self.websocket_manager.broadcast_to_session(session_id, message)

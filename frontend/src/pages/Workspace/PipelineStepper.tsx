@@ -137,7 +137,7 @@ export function PipelineStepper({
           {renderIcon(stage3State)}
           <span className={stage3State === 'pending' ? 'text-muted-foreground' : 'font-medium text-foreground'}>
             3. Extraction
-            {status?.total_documents ? ` (${status.processed_documents ?? 0}/${status.total_documents})` : ''}
+            {stage3State !== 'pending' && status?.total_documents ? ` (${status.processed_documents ?? 0}/${status.total_documents})` : ''}
           </span>
         </div>
         <span className="text-[11px] tabular-nums text-muted-foreground ml-1 shrink-0">

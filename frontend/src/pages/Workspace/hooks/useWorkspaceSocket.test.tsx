@@ -1,7 +1,12 @@
 import React, { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
-import type { PaginatedData, ReextractionOperationStatus, WebSocketMessage } from '@/types';
+import type {
+  PaginatedData,
+  ReextractionOperationStatus,
+  ScheMatiQStatus,
+  WebSocketMessage,
+} from '@/types';
 import type { SheetId, WorkspaceReextractionState } from '../types';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -278,5 +283,166 @@ describe('useWorkspaceSocket re-extraction lifecycle and polling fallback', () =
     });
 
     expect(onReextractionStart).toHaveBeenCalledTimes(1);
+  });
+
+  it('transitions Workspace status from Schema to Extraction on schema_completed, extraction progress, and row_completed', () => {
+    const refresh = jest.fn().mockResolvedValue(undefined);
+    const refreshSilent = jest.fn().mockResolvedValue(undefined);
+    const setActiveSheet = jest.fn<void, [SheetId]>();
+    const toast = jest.fn();
+
+    let currentStatus = null as ScheMatiQStatus | null;
+
+    function Harness() {
+      const [reextraction, setReextraction] = useState<WorkspaceReextractionState | null>(null);
+      const [status, setStatus] = useState<ScheMatiQStatus | null>({
+        session_id: 'session-pipe',
+        status: 'processing',
+        progress: 0.5,
+        current_step: 'Running',
+        steps_completed: 3,
+        total_steps: 7,
+        schema_completed: false,
+        columns_discovered: 0,
+        total_documents: 0,
+        processed_documents: 0,
+      });
+      currentStatus = status;
+
+      useWorkspaceSocket({
+        sessionId: 'session-pipe',
+        reextraction,
+        refresh,
+        refreshSilent,
+        setActiveSheet,
+        setReextraction,
+        setStatus,
+        toast,
+      });
+      return null;
+    }
+
+    act(() => {
+      root.render(<Harness />);
+    });
+
+    // Normal schema discovery progress tick stays on Schema stage and only refreshes rows.
+    act(() => {
+      emitWs({
+        type: 'progress',
+        data: {
+          session_id: 'session-pipe',
+          status: 'processing',
+          current_step: 'Discovering schema...',
+          progress: 0.4,
+        },
+      });
+    });
+    expect(currentStatus?.schema_completed).toBe(false);
+    expect(refresh).not.toHaveBeenCalled();
+    expect(refreshSilent).toHaveBeenCalledTimes(1);
+
+    // schema_completed transitions status to Extraction and triggers a full refresh.
+    act(() => {
+      emitWs({
+        type: 'schema_completed',
+        data: {
+          query: 'test',
+          columns: [],
+          total_columns: 10,
+        },
+      });
+    });
+    expect(currentStatus?.schema_completed).toBe(true);
+    expect(currentStatus?.columns_discovered).toBe(10);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(refresh).toHaveBeenLastCalledWith({ silent: true });
+
+    // row_completed keeps Extraction active and updates live document counts without full refresh churn.
+    act(() => {
+      emitWs({
+        type: 'row_completed',
+        data: {
+          row_index: 19,
+          total_rows: 50,
+          completed_at: '2026-12-15T11:00:00Z',
+        },
+      });
+    });
+    expect(currentStatus?.processed_documents).toBe(19);
+    expect(currentStatus?.total_documents).toBe(50);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(refreshSilent).toHaveBeenCalledTimes(2);
+
+    // stopped/error trigger a full refresh so the stepper exits processing state.
+    act(() => {
+      emitWs({
+        type: 'stopped',
+        data: {
+          schema_saved: true,
+          data_rows_saved: 19,
+          message: 'Stopped',
+        },
+      });
+    });
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it('also transitions status to Extraction on progress("Extracting values") even if schema_completed was missed', () => {
+    const refresh = jest.fn().mockResolvedValue(undefined);
+    const refreshSilent = jest.fn().mockResolvedValue(undefined);
+    const setActiveSheet = jest.fn<void, [SheetId]>();
+    const toast = jest.fn();
+
+    let currentStatus = null as ScheMatiQStatus | null;
+
+    function Harness() {
+      const [reextraction, setReextraction] = useState<WorkspaceReextractionState | null>(null);
+      const [status, setStatus] = useState<ScheMatiQStatus | null>({
+        session_id: 'session-pipe-2',
+        status: 'processing',
+        progress: 0.5,
+        current_step: 'Running',
+        steps_completed: 3,
+        total_steps: 7,
+        schema_completed: false,
+        columns_discovered: 0,
+        total_documents: 0,
+        processed_documents: 0,
+      });
+      currentStatus = status;
+
+      useWorkspaceSocket({
+        sessionId: 'session-pipe-2',
+        reextraction,
+        refresh,
+        refreshSilent,
+        setActiveSheet,
+        setReextraction,
+        setStatus,
+        toast,
+      });
+      return null;
+    }
+
+    act(() => {
+      root.render(<Harness />);
+    });
+
+    act(() => {
+      emitWs({
+        type: 'progress',
+        data: {
+          session_id: 'session-pipe-2',
+          status: 'processing',
+          current_step: 'Extracting values',
+          progress: 0.0,
+        },
+      });
+    });
+
+    expect(currentStatus?.schema_completed).toBe(true);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(refresh).toHaveBeenLastCalledWith({ silent: true });
   });
 });

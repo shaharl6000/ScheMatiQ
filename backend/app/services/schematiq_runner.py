@@ -895,6 +895,22 @@ class ScheMatiQRunner(WebSocketBroadcasterMixin):
             # Save and broadcast schema
             self._save_schema_to_session(session_id, discovered_schema, schematiq_config, schema_evolution)
 
+            session_after_schema = self.session_manager.get_session(session_id)
+            schema_completed_payload: Dict[str, Any] = {
+                "query": schematiq_config["query"],
+                "columns": (
+                    [col.model_dump() for col in session_after_schema.columns]
+                    if session_after_schema and session_after_schema.columns
+                    else []
+                ),
+                "total_columns": len(discovered_schema.columns),
+            }
+            if session_after_schema and session_after_schema.observation_unit:
+                schema_completed_payload["observation_unit"] = (
+                    session_after_schema.observation_unit.model_dump()
+                )
+            await self.broadcast_schema_completed(session_id, schema_completed_payload)
+
             await update_progress("Schema Discovery: Complete", 1.0, {
                 "columns_discovered": len(discovered_schema.columns)
             })
