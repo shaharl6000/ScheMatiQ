@@ -50,6 +50,11 @@ class UpdateObservationUnitDefinitionRequest(BaseModel):
         description="Example names of observation units",
         max_length=20
     )
+    max_units_per_document: Optional[int] = Field(
+        default=None,
+        ge=1,
+        description="Optional maximum number of observation units per document (default: 15)"
+    )
 
 
 class AddObservationUnitRequest(BaseModel):
@@ -330,11 +335,15 @@ async def update_observation_unit_definition(
                 )
 
     try:
+        update_kwargs = {}
+        if "max_units_per_document" in request.model_fields_set:
+            update_kwargs["max_units_per_document"] = request.max_units_per_document
         result = await observation_unit_manager.update_observation_unit_definition(
             session_id=session_id,
             name=request.name,
             definition=request.definition,
-            example_names=request.example_names
+            example_names=request.example_names,
+            **update_kwargs,
         )
         logger.info("Successfully updated observation unit definition for session %s", session_id)
 

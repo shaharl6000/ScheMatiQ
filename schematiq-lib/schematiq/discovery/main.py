@@ -89,6 +89,7 @@ class DiscoveryConfig:
     # model usually needs its own threshold.
     schema_embedding_model: Optional[str] = None
     schema_similarity_threshold: Optional[float] = None
+    max_units_per_document: Optional[int] = None
 
     def __post_init__(self) -> None:
         # Fail fast on a bad threshold instead of inside a later merge.
@@ -159,6 +160,7 @@ class DiscoveryConfig:
             max_observation_unit_attempts=max_obs_unit_attempts,
             schema_embedding_model=data.get("schema_embedding_model") or None,
             schema_similarity_threshold=data.get("schema_similarity_threshold"),
+            max_units_per_document=data.get("max_units_per_document"),
         )
 
 
@@ -299,13 +301,19 @@ def _noop_warning(
 
 def _extract_unit_fields(
     unit_cfg: Union[ObservationUnit, Dict[str, Any]],
-) -> Tuple[Optional[str], Optional[str], Optional[List[str]]]:
+) -> Tuple[Optional[str], Optional[str], Optional[List[str]], Optional[int]]:
     if isinstance(unit_cfg, ObservationUnit):
-        return unit_cfg.name, unit_cfg.definition, unit_cfg.example_names
+        return (
+            unit_cfg.name,
+            unit_cfg.definition,
+            unit_cfg.example_names,
+            unit_cfg.max_units_per_document,
+        )
     return (
         unit_cfg.get("name"),
         unit_cfg.get("definition"),
         unit_cfg.get("example_names"),
+        unit_cfg.get("max_units_per_document"),
     )
 
 
@@ -331,7 +339,7 @@ def _run_query_only_discovery(
         observation_unit: Optional[ObservationUnit] = None
         obs_unit_config = cfg.initial_observation_unit
         if obs_unit_config is not None:
-            obs_name, obs_def, obs_examples = _extract_unit_fields(obs_unit_config)
+            obs_name, obs_def, obs_examples, obs_max_units = _extract_unit_fields(obs_unit_config)
             if obs_name:
                 observation_unit = ObservationUnit(
                     name=obs_name,
@@ -339,6 +347,7 @@ def _run_query_only_discovery(
                     example_names=obs_examples,
                     source_document="query_only",
                     discovery_iteration=1,
+                    max_units_per_document=obs_max_units if obs_max_units is not None else cfg.max_units_per_document,
                 )
                 logger.info(
                     "QUERY_ONLY: using pre-configured observation unit: %s",
@@ -362,6 +371,8 @@ def _run_query_only_discovery(
                 )
 
         if observation_unit:
+            if observation_unit.max_units_per_document is None and cfg.max_units_per_document is not None:
+                observation_unit.max_units_per_document = cfg.max_units_per_document
             current_schema.observation_unit = observation_unit
 
         ctx_window = cfg.context_window_size or getattr(llm, "context_window_size", 8192)
@@ -568,14 +579,20 @@ def discover_schema(
 
     # Handle pre-configured observation unit
     pending_observation_unit_name: Optional[str] = None
+    pending_max_units_per_document: Optional[int] = cfg.max_units_per_document
     initial_obs_unit = cfg.initial_observation_unit
     if initial_obs_unit is not None:
-        unit_name, unit_definition, unit_examples = _extract_unit_fields(initial_obs_unit)
+        unit_name, unit_definition, unit_examples, unit_max_units = _extract_unit_fields(initial_obs_unit)
+        effective_max_units = (
+            unit_max_units if unit_max_units is not None else cfg.max_units_per_document
+        )
+        pending_max_units_per_document = effective_max_units
         if unit_definition:
             current_schema.observation_unit = ObservationUnit(
                 name=unit_name or "",
                 definition=unit_definition,
                 example_names=unit_examples,
+                max_units_per_document=effective_max_units,
             )
             logger.info(
                 "Using pre-configured observation unit: %s - %s",
@@ -1012,4 +1029,11 @@ def discover_schema(
         len(evolution.snapshots),
         len(evolution.column_sources),
     )
+    if (
+        current_schema.observation_unit is not None
+        and current_schema.observation_unit.max_units_per_document is None
+        and pending_max_units_per_document is not None
+    ):
+        current_schema.observation_unit.max_units_per_document = pending_max_units_per_document
+
     return current_schema, evolution

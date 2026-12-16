@@ -137,6 +137,8 @@ class SchemaManager(WebSocketBroadcasterMixin):
                 }
                 if session.observation_unit.example_names:
                     schema_data["observation_unit"]["example_names"] = session.observation_unit.example_names
+                if session.observation_unit.max_units_per_document is not None:
+                    schema_data["observation_unit"]["max_units_per_document"] = session.observation_unit.max_units_per_document
 
             # Save temporary schema file
             session_dir = Path(DEFAULT_DATA_DIR) / session_id
@@ -478,6 +480,8 @@ class SchemaManager(WebSocketBroadcasterMixin):
                 }
                 if session.observation_unit.example_names:
                     comprehensive_schema["observation_unit"]["example_names"] = session.observation_unit.example_names
+                if session.observation_unit.max_units_per_document is not None:
+                    comprehensive_schema["observation_unit"]["max_units_per_document"] = session.observation_unit.max_units_per_document
 
             # Add all column definitions for context, even if only processing some
             for col in session.columns:
@@ -606,6 +610,8 @@ class SchemaManager(WebSocketBroadcasterMixin):
                 }
                 if session.observation_unit.example_names:
                     enhanced_schema["observation_unit"]["example_names"] = session.observation_unit.example_names
+                if session.observation_unit.max_units_per_document is not None:
+                    enhanced_schema["observation_unit"]["max_units_per_document"] = session.observation_unit.max_units_per_document
 
             # Save enhanced schema file
             session_dir = Path(DEFAULT_DATA_DIR) / session_id

@@ -55,6 +55,56 @@ def _unit_dedup_threshold_from_env() -> float:
             "Ignoring invalid SCHEMATIQ_UNIT_DEDUP_THRESHOLD=%r (use a number in (0, 1])", raw
         )
         return DEFAULT_UNIT_DEDUP_THRESHOLD
+
+
+def _validate_max_units(value: int) -> int:
+    """Validate that a per-document observation-unit cap is a positive integer."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"max_units_per_document must be an integer >= 1, got {value!r}")
+    return value
+
+
+def _max_units_from_env() -> Optional[int]:
+    raw = os.getenv("SCHEMATIQ_MAX_UNITS_PER_DOC", "").strip()
+    if not raw:
+        return None
+    try:
+        return _validate_max_units(int(raw))
+    except ValueError:
+        logger.warning(
+            "Ignoring invalid SCHEMATIQ_MAX_UNITS_PER_DOC=%r (use an integer >= 1)", raw
+        )
+        return None
+
+
+def _resolve_max_units(
+    processor: Any,
+    observation_unit: Optional[ObservationUnit],
+) -> int:
+    """Resolve effective per-document observation-unit cap.
+
+    Priority:
+    1. Explicit ``max_units_per_document`` on the PaperProcessor instance
+    2. ``observation_unit.max_units_per_document`` from the schema
+    3. ``SCHEMATIQ_MAX_UNITS_PER_DOC`` environment variable
+    4. ``DEFAULT_MAX_UNITS_PER_DOCUMENT`` (15)
+    """
+    override = getattr(processor, "max_units_per_document", None)
+    if isinstance(override, int) and not isinstance(override, bool):
+        return _validate_max_units(override)
+    schema_cap = getattr(observation_unit, "max_units_per_document", None)
+    if schema_cap is not None and not isinstance(schema_cap, bool):
+        try:
+            return _validate_max_units(int(schema_cap))
+        except (TypeError, ValueError):
+            logger.warning(
+                "Ignoring invalid observation_unit.max_units_per_document=%r",
+                schema_cap,
+            )
+    env_cap = _max_units_from_env()
+    if env_cap is not None:
+        return env_cap
+    return DEFAULT_MAX_UNITS_PER_DOCUMENT
 from schematiq.core.schema import (
     Schema,
     Column,
@@ -102,6 +152,7 @@ from .unit_parser import UnitIdentificationParser, create_retry_prompt_addition
 from ..utils.text_processing import TextProcessor
 from ..utils.prompt_builder import PromptBuilder
 from ..config.constants import (
+    DEFAULT_MAX_UNITS_PER_DOCUMENT,
     MIN_DOCUMENT_SIZE_FOR_SNIPPETS,
     SAFETY_MARGIN_ALL_MODE,
     SAFETY_MARGIN_SINGLE_MODE,
@@ -111,6 +162,7 @@ from ..config.prompts import (
     SYSTEM_PROMPT_UNIT_IDENTIFICATION,
     USER_PROMPT_TMPL_UNIT_IDENTIFICATION,
     SYSTEM_PROMPT_VAL_REEXTRACT,
+    build_unit_identification_system_prompt,
     build_val_with_unit_prompt,
     build_val_with_unit_retry_prompt,
 )
@@ -293,8 +345,16 @@ class PaperProcessor:
         ungrounded_policy: Optional[str] = None,
         unit_dedup_model: Optional[str] = None,
         unit_dedup_threshold: Optional[float] = None,
+        max_units_per_document: Optional[int] = None,
     ):
         self.llm = llm
+        # None = schema observation_unit.max_units_per_document, then
+        # SCHEMATIQ_MAX_UNITS_PER_DOC, then DEFAULT_MAX_UNITS_PER_DOCUMENT (15).
+        self.max_units_per_document = (
+            _validate_max_units(max_units_per_document)
+            if max_units_per_document is not None
+            else None
+        )
         # None = SCHEMATIQ_UNIT_DEDUP_MODEL / _THRESHOLD, then the defaults.
         self.unit_dedup_model = unit_dedup_model or _unit_dedup_model_from_env()
         self.unit_dedup_threshold = (
@@ -1919,6 +1979,10 @@ class PaperProcessor:
 
         return deduped
 
+    def _resolve_max_units(self, observation_unit: Optional[ObservationUnit]) -> int:
+        """Resolve effective per-document observation-unit cap."""
+        return _resolve_max_units(self, observation_unit)
+
     def _attempt_unit_identification(
         self,
         paper_title: str,
@@ -1928,6 +1992,7 @@ class PaperProcessor:
         is_retry: bool = False,
         previous_error: Optional[str] = None,
         previous_format: Optional[str] = None,
+        max_units: Optional[int] = None,
     ):
         """Single attempt at unit identification.
 
@@ -1954,7 +2019,10 @@ class PaperProcessor:
         )
 
         # Format the system prompt with unit definition and query context
-        system_prompt = SYSTEM_PROMPT_UNIT_IDENTIFICATION.format(
+        system_prompt_template = build_unit_identification_system_prompt(
+            max_units=max_units
+        )
+        system_prompt = system_prompt_template.format(
             unit_name=observation_unit.name,
             unit_definition=observation_unit.definition,
             example_names=example_names_str,
@@ -2050,6 +2118,7 @@ class PaperProcessor:
             - skip_reason: when *units* is empty, a human-readable explanation (often the LLM's
               ``notes`` field); ``None`` when units is non-empty.
         """
+        max_units = _resolve_max_units(self, observation_unit)
         last_error = None
         last_format = None
 
@@ -2075,6 +2144,7 @@ class PaperProcessor:
                     is_retry=is_retry,
                     previous_error=last_error,
                     previous_format=last_format,
+                    max_units=max_units,
                 )
 
                 if result.success:
@@ -2122,12 +2192,11 @@ class PaperProcessor:
                         )
 
                     # --- Layer 2c: Hard cap ---
-                    MAX_UNITS = 15
-                    if len(units) > MAX_UNITS:
+                    if len(units) > max_units:
                         total_found = len(units)
                         logger.warning(
-                            f"[{paper_title}] Unit hard cap: {total_found} → {MAX_UNITS} "
-                            f"(keeping top {MAX_UNITS} by confidence)"
+                            f"[{paper_title}] Unit hard cap: {total_found} → {max_units} "
+                            f"(keeping top {max_units} by confidence)"
                         )
                         # Sort by confidence priority: high > medium > known > low
                         conf_order = {"high": 0, "known": 1, "medium": 2, "low": 3}
@@ -2137,14 +2206,14 @@ class PaperProcessor:
                             )
                         )
                         dropped_names = [
-                            u.get("unit_name", "?") for u in units[MAX_UNITS:]
+                            u.get("unit_name", "?") for u in units[max_units:]
                         ]
-                        units = units[:MAX_UNITS]
+                        units = units[:max_units]
                         self._emit_warning(
                             paper_title,
                             "unit_cap_reached",
                             f"Found {total_found} observation units in {paper_title}; capped to the top "
-                            f"{MAX_UNITS} by confidence (dropped: {', '.join(dropped_names)}).",
+                            f"{max_units} by confidence (dropped: {', '.join(dropped_names)}).",
                         )
 
                     logger.info(

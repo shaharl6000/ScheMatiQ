@@ -43,6 +43,7 @@ def build_table_jsonl(
     reference_context: Optional[str] = None,
     feedback: Optional[str] = None,
     enable_figures: bool = True,
+    max_units_per_document: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     Extract values from papers and write to JSONL, grouping by row names and merging intelligently.
@@ -85,6 +86,7 @@ def build_table_jsonl(
         write_skip_rationale_artifact=write_skip_rationale_artifact,
         reference_context=reference_context,
         enable_figures=enable_figures,
+        max_units_per_document=max_units_per_document,
     )
     table_builder.build_table_jsonl_multi_dirs(
         schema_path,
@@ -129,6 +131,7 @@ def main(cfg_path: Path) -> None:
     retriever_cfg = cfg.get("retriever", None)
     retrieval_k = cfg.get("retrieval_k", 8)
     max_workers = cfg.get("max_workers", DEFAULT_MAX_WORKERS)
+    max_units_per_document = cfg.get("max_units_per_document")
 
     llm = utils.build_llm(backend_cfg)
     retriever = utils.build_retriever(retriever_cfg) if (retriever_cfg is not None and not DISABLE_RETRIEVER) else None
@@ -156,6 +159,7 @@ def main(cfg_path: Path) -> None:
         mode=mode,
         retrieval_k=retrieval_k,
         max_workers=max_workers,
+        max_units_per_document=max_units_per_document,
     )
     elapsed_time = time.time() - start_time
     print(f"\nValue extraction completed for {total_docs_count} documents in {elapsed_time:.2f} seconds ({elapsed_time/60:.2f} minutes)")

@@ -60,10 +60,11 @@ const ObservationUnitEditModal: React.FC<ObservationUnitEditModalProps> = ({
   const [definition, setDefinition] = useState('');
   const [exampleNames, setExampleNames] = useState<string[]>([]);
   const [newExample, setNewExample] = useState('');
+  const [maxUnitsPerDocument, setMaxUnitsPerDocument] = useState<string>('');
   const [metadataOpen, setMetadataOpen] = useState(false);
 
   // Validation states
-  const [errors, setErrors] = useState<{ name?: string; definition?: string }>({});
+  const [errors, setErrors] = useState<{ name?: string; definition?: string; maxUnits?: string }>({});
 
   // Initialize form when modal opens or observationUnit changes
   useEffect(() => {
@@ -71,13 +72,25 @@ const ObservationUnitEditModal: React.FC<ObservationUnitEditModalProps> = ({
       setName(observationUnit.name || '');
       setDefinition(observationUnit.definition || '');
       setExampleNames(observationUnit.example_names || []);
+      setMaxUnitsPerDocument(
+        observationUnit.max_units_per_document != null
+          ? String(observationUnit.max_units_per_document)
+          : ''
+      );
       setNewExample('');
       setErrors({});
     }
   }, [open, observationUnit]);
 
+  const parseMaxUnits = useCallback((): number | null => {
+    const trimmed = maxUnitsPerDocument.trim();
+    if (!trimmed) return null;
+    const parsed = Number(trimmed);
+    return Number.isInteger(parsed) && parsed >= 1 ? parsed : NaN;
+  }, [maxUnitsPerDocument]);
+
   const validateForm = useCallback((): boolean => {
-    const newErrors: { name?: string; definition?: string } = {};
+    const newErrors: { name?: string; definition?: string; maxUnits?: string } = {};
 
     if (!name.trim()) {
       newErrors.name = 'Name is required';
@@ -93,9 +106,14 @@ const ObservationUnitEditModal: React.FC<ObservationUnitEditModalProps> = ({
       newErrors.definition = `Definition must be ${VALIDATION_LIMITS.DEFINITION_MAX_LENGTH} characters or less`;
     }
 
+    const parsedMaxUnits = parseMaxUnits();
+    if (typeof parsedMaxUnits === 'number' && Number.isNaN(parsedMaxUnits)) {
+      newErrors.maxUnits = 'Must be a whole number >= 1 (or leave empty for default 15)';
+    }
+
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
-  }, [name, definition]);
+  }, [name, definition, parseMaxUnits]);
 
   const handleAddExample = useCallback(() => {
     const trimmed = newExample.trim();
@@ -143,6 +161,8 @@ const ObservationUnitEditModal: React.FC<ObservationUnitEditModalProps> = ({
     const originalName = observationUnit.name;
     const originalDefinition = observationUnit.definition;
     const originalExampleNames = observationUnit.example_names ? [...observationUnit.example_names] : undefined;
+    const originalMaxUnits = observationUnit.max_units_per_document ?? null;
+    const parsedMaxUnits = parseMaxUnits();
 
     setLoadingAction('save');
     try {
@@ -150,6 +170,7 @@ const ObservationUnitEditModal: React.FC<ObservationUnitEditModalProps> = ({
         name: name.trim(),
         definition: definition.trim(),
         example_names: exampleNames.length > 0 ? exampleNames : undefined,
+        max_units_per_document: parsedMaxUnits,
       });
 
       // Call onUpdate with the updated observation unit
@@ -159,6 +180,7 @@ const ObservationUnitEditModal: React.FC<ObservationUnitEditModalProps> = ({
         example_names: response.observation_unit.example_names,
         source_document: response.observation_unit.source_document,
         discovery_iteration: response.observation_unit.discovery_iteration,
+        max_units_per_document: response.observation_unit.max_units_per_document,
       });
 
       // Build description, including warning if present
@@ -177,6 +199,7 @@ const ObservationUnitEditModal: React.FC<ObservationUnitEditModalProps> = ({
                 name: originalName,
                 definition: originalDefinition,
                 example_names: originalExampleNames,
+                max_units_per_document: originalMaxUnits,
               });
               onUpdate({
                 name: revertResponse.observation_unit.name,
@@ -184,6 +207,7 @@ const ObservationUnitEditModal: React.FC<ObservationUnitEditModalProps> = ({
                 example_names: revertResponse.observation_unit.example_names,
                 source_document: revertResponse.observation_unit.source_document,
                 discovery_iteration: revertResponse.observation_unit.discovery_iteration,
+                max_units_per_document: revertResponse.observation_unit.max_units_per_document,
               });
               toast({ title: 'Reverted', description: 'Observation unit edit has been undone.' });
             } catch {
@@ -210,12 +234,14 @@ const ObservationUnitEditModal: React.FC<ObservationUnitEditModalProps> = ({
   const handleSaveAndReextract = async () => {
     if (!validateForm()) return;
 
+    const parsedMaxUnits = parseMaxUnits();
     setLoadingAction('reextract');
     try {
       const response = await observationUnitAPI.updateDefinition(sessionId, {
         name: name.trim(),
         definition: definition.trim(),
         example_names: exampleNames.length > 0 ? exampleNames : undefined,
+        max_units_per_document: parsedMaxUnits,
       });
 
       onUpdate({
@@ -224,6 +250,7 @@ const ObservationUnitEditModal: React.FC<ObservationUnitEditModalProps> = ({
         example_names: response.observation_unit.example_names,
         source_document: response.observation_unit.source_document,
         discovery_iteration: response.observation_unit.discovery_iteration,
+        max_units_per_document: response.observation_unit.max_units_per_document,
       });
 
       toast({
@@ -250,12 +277,14 @@ const ObservationUnitEditModal: React.FC<ObservationUnitEditModalProps> = ({
   const handleSaveAndRegenerate = async () => {
     if (!validateForm()) return;
 
+    const parsedMaxUnits = parseMaxUnits();
     setLoadingAction('rediscover');
     try {
       const response = await observationUnitAPI.updateDefinition(sessionId, {
         name: name.trim(),
         definition: definition.trim(),
         example_names: exampleNames.length > 0 ? exampleNames : undefined,
+        max_units_per_document: parsedMaxUnits,
       });
 
       onUpdate({
@@ -264,6 +293,7 @@ const ObservationUnitEditModal: React.FC<ObservationUnitEditModalProps> = ({
         example_names: response.observation_unit.example_names,
         source_document: response.observation_unit.source_document,
         discovery_iteration: response.observation_unit.discovery_iteration,
+        max_units_per_document: response.observation_unit.max_units_per_document,
       });
 
       toast({
@@ -416,6 +446,32 @@ const ObservationUnitEditModal: React.FC<ObservationUnitEditModalProps> = ({
             <span className="text-xs text-muted-foreground">
               {exampleNames.length}/{VALIDATION_LIMITS.MAX_EXAMPLE_NAMES} examples
             </span>
+          </div>
+
+          {/* Max Units Per Document */}
+          <div className="space-y-2">
+            <Label htmlFor="max-units-per-doc">
+              Max Units per Document (optional)
+            </Label>
+            <Input
+              id="max-units-per-doc"
+              type="number"
+              min={1}
+              value={maxUnitsPerDocument}
+              onChange={(e) => {
+                setMaxUnitsPerDocument(e.target.value);
+                if (errors.maxUnits) setErrors({ ...errors, maxUnits: undefined });
+              }}
+              placeholder="15 (default)"
+              className={errors.maxUnits ? 'border-red-500' : ''}
+            />
+            {errors.maxUnits ? (
+              <span className="text-xs text-red-500">{errors.maxUnits}</span>
+            ) : (
+              <span className="text-xs text-muted-foreground">
+                Leave empty for the default cap (15). Values above 15 also omit the 1–5 / &gt;8 count guidance from the unit identification prompt.
+              </span>
+            )}
           </div>
 
           {/* Read-only Metadata */}

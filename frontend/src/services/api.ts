@@ -781,6 +781,7 @@ export const observationUnitAPI = {
     name: string;
     definition: string;
     example_names?: string[];
+    max_units_per_document?: number | null;
   }): Promise<{
     status: string;
     message: string;
@@ -790,6 +791,7 @@ export const observationUnitAPI = {
       example_names?: string[];
       source_document?: string;
       discovery_iteration?: number;
+      max_units_per_document?: number | null;
     };
     warning?: string;
   }> => {

@@ -30,6 +30,8 @@ export interface ObservationUnitInfo {
   source_document?: string;
   /** Iteration when this unit was discovered */
   discovery_iteration?: number;
+  /** Optional per-document observation unit cap override (default: 15) */
+  max_units_per_document?: number | null;
 }
 
 // Pending value for schema evolution
@@ -237,6 +239,7 @@ export interface InitialSchemaColumn {
 export interface InitialObservationUnit {
   name: string;
   definition?: string;  // Optional - if not provided, will be auto-discovered
+  max_units_per_document?: number | null;
 }
 
 export interface ScheMatiQConfig {
@@ -253,6 +256,7 @@ export interface ScheMatiQConfig {
   initial_schema_path?: string;  // Path to schema file
   initial_schema?: InitialSchemaColumn[];  // Inline schema definition
   initial_observation_unit?: InitialObservationUnit;  // Pre-configured observation unit
+  max_units_per_document?: number | null;  // Optional per-document unit cap override (default: 15)
   schema_creation_backend: LLMConfig;
   value_extraction_backend: LLMConfig;
   retriever?: RetrieverConfig;

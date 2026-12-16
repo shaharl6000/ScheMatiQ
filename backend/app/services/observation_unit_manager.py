@@ -16,6 +16,8 @@ from app.services.session_manager import SessionManager
 from app.services.websocket_manager import WebSocketManager
 from app.services.session_data_store import save_session_data_file, session_write_lock
 
+_UNSET = object()
+
 
 class ObservationUnitManager:
     """Manager for observation unit operations."""
@@ -323,7 +325,8 @@ class ObservationUnitManager:
         session_id: str,
         name: str,
         definition: str,
-        example_names: Optional[List[str]] = None
+        example_names: Optional[List[str]] = None,
+        max_units_per_document: Any = _UNSET,
     ) -> Dict[str, Any]:
         """
         Update the observation unit definition (schema-level concept).
@@ -352,17 +355,35 @@ class ObservationUnitManager:
         # Get current observation unit or create a new one
         old_observation_unit = session.observation_unit
 
+        resolved_max_units = (
+            old_observation_unit.max_units_per_document
+            if max_units_per_document is _UNSET and old_observation_unit
+            else (None if max_units_per_document is _UNSET else max_units_per_document)
+        )
+
         # Create updated observation unit, preserving read-only fields
         updated_observation_unit = ObservationUnitInfo(
             name=name,
             definition=definition,
             example_names=example_names,
             source_document=old_observation_unit.source_document if old_observation_unit else None,
-            discovery_iteration=old_observation_unit.discovery_iteration if old_observation_unit else None
+            discovery_iteration=old_observation_unit.discovery_iteration if old_observation_unit else None,
+            max_units_per_document=resolved_max_units,
         )
 
         # Update session
         session.observation_unit = updated_observation_unit
+        if isinstance(session.metadata.extracted_schema, dict):
+            cached_obs = {
+                "name": updated_observation_unit.name,
+                "definition": updated_observation_unit.definition,
+                "example_names": updated_observation_unit.example_names,
+                "source_document": updated_observation_unit.source_document,
+                "discovery_iteration": updated_observation_unit.discovery_iteration,
+            }
+            if updated_observation_unit.max_units_per_document is not None:
+                cached_obs["max_units_per_document"] = updated_observation_unit.max_units_per_document
+            session.metadata.extracted_schema["observation_unit"] = cached_obs
         session.metadata.last_modified = datetime.now()
         # Only flag rediscovery after schema exists — initial review pause just resumes forward.
         session.metadata.mark_observation_unit_edited(
@@ -374,26 +395,23 @@ class ObservationUnitManager:
         # Update schema JSON file on disk
         self._update_schema_file(session_id, updated_observation_unit)
 
+        obs_unit_payload = {
+            "name": updated_observation_unit.name,
+            "definition": updated_observation_unit.definition,
+            "example_names": updated_observation_unit.example_names,
+            "source_document": updated_observation_unit.source_document,
+            "discovery_iteration": updated_observation_unit.discovery_iteration,
+            "max_units_per_document": updated_observation_unit.max_units_per_document,
+        }
+
         # Broadcast update via WebSocket
         await self.websocket_manager.broadcast_to_session(session_id, {
             "type": "observation_unit_definition_updated",
-            "observation_unit": {
-                "name": updated_observation_unit.name,
-                "definition": updated_observation_unit.definition,
-                "example_names": updated_observation_unit.example_names,
-                "source_document": updated_observation_unit.source_document,
-                "discovery_iteration": updated_observation_unit.discovery_iteration
-            }
+            "observation_unit": obs_unit_payload
         })
 
         return {
-            "observation_unit": {
-                "name": updated_observation_unit.name,
-                "definition": updated_observation_unit.definition,
-                "example_names": updated_observation_unit.example_names,
-                "source_document": updated_observation_unit.source_document,
-                "discovery_iteration": updated_observation_unit.discovery_iteration
-            }
+            "observation_unit": obs_unit_payload
         }
 
     def _update_schema_file(self, session_id: str, observation_unit) -> None:
@@ -413,13 +431,16 @@ class ObservationUnitManager:
                     schema_data = json.load(f)
 
                 # Update observation unit in schema
-                schema_data['observation_unit'] = {
+                obs_unit_dict = {
                     'name': observation_unit.name,
                     'definition': observation_unit.definition,
                     'example_names': observation_unit.example_names,
                     'source_document': observation_unit.source_document,
                     'discovery_iteration': observation_unit.discovery_iteration
                 }
+                if getattr(observation_unit, 'max_units_per_document', None) is not None:
+                    obs_unit_dict['max_units_per_document'] = observation_unit.max_units_per_document
+                schema_data['observation_unit'] = obs_unit_dict
 
                 with open(schema_file, 'w') as f:
                     json.dump(schema_data, f, indent=2)

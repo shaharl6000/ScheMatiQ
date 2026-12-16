@@ -75,6 +75,7 @@ class InitialObservationUnit(BaseModel):
     """Initial observation unit configuration."""
     name: str
     definition: Optional[str] = None  # If None, will be auto-discovered
+    max_units_per_document: Optional[int] = Field(default=None, ge=1)
 
 class ScheMatiQConfig(BaseModel):
     """ScheMatiQ configuration matching the existing config format.
@@ -95,6 +96,7 @@ class ScheMatiQConfig(BaseModel):
     initial_schema_path: Optional[str] = None  # Path to schema file
     initial_schema: Optional[List[InitialSchemaColumn]] = None  # Inline schema definition
     initial_observation_unit: Optional[InitialObservationUnit] = None  # Pre-configured observation unit
+    max_units_per_document: Optional[int] = Field(default=None, ge=1)  # Optional per-document unit cap override (default: 15)
     schema_creation_backend: LLMConfig
     value_extraction_backend: LLMConfig
     retriever: Optional[RetrieverConfig] = None

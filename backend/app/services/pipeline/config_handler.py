@@ -193,10 +193,16 @@ def convert_config_to_schematiq_format(
             schematiq_config["initial_schema_path"] = str(initial_schema_path)
 
     if config.initial_observation_unit:
-        schematiq_config["initial_observation_unit"] = {
+        obs_unit_entry = {
             "name": config.initial_observation_unit.name,
             "definition": config.initial_observation_unit.definition
         }
+        if config.initial_observation_unit.max_units_per_document is not None:
+            obs_unit_entry["max_units_per_document"] = config.initial_observation_unit.max_units_per_document
+        schematiq_config["initial_observation_unit"] = obs_unit_entry
+
+    if config.max_units_per_document is not None:
+        schematiq_config["max_units_per_document"] = config.max_units_per_document
 
     schematiq_config["review_observation_unit"] = config.review_observation_unit
 

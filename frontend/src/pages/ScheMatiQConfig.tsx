@@ -328,6 +328,7 @@ const ScheMatiQConfigPage = () => {
       convergence_threshold: restoredConfig.convergence_threshold,
       skip_value_extraction: restoredConfig.skip_value_extraction ?? false,
       enable_figure_extraction: restoredConfig.enable_figure_extraction ?? true,
+      max_units_per_document: restoredConfig.max_units_per_document,
       schema_creation_backend: restoredConfig.schema_creation_backend || prev.schema_creation_backend,
       value_extraction_backend: restoredConfig.value_extraction_backend || prev.value_extraction_backend,
       retriever: normalizeRestoredRetriever(restoredConfig.retriever) || prev.retriever,
@@ -479,6 +480,7 @@ const ScheMatiQConfigPage = () => {
     observationUnitName,
     observationUnitDefinition,
     reviewObservationUnit: config.review_observation_unit ?? false,
+    maxUnitsPerDocument: config.max_units_per_document ?? null,
     schemaProvider: config.schema_creation_backend.provider,
     schemaModel: config.schema_creation_backend.model,
     schemaTemperature: config.schema_creation_backend.temperature,
@@ -504,6 +506,7 @@ const ScheMatiQConfigPage = () => {
     if (patch.seed !== undefined) handleConfigChange('document_randomization_seed', patch.seed);
     if ('convergenceThreshold' in patch) handleConfigChange('convergence_threshold', patch.convergenceThreshold ?? undefined);
     if (patch.reviewObservationUnit !== undefined) handleConfigChange('review_observation_unit', patch.reviewObservationUnit);
+    if ('maxUnitsPerDocument' in patch) handleConfigChange('max_units_per_document', patch.maxUnitsPerDocument ?? undefined);
     if (patch.observationUnitMode !== undefined) setObservationUnitMode(patch.observationUnitMode);
     if (patch.observationUnitName !== undefined) setObservationUnitName(patch.observationUnitName);
     if (patch.observationUnitDefinition !== undefined) setObservationUnitDefinition(patch.observationUnitDefinition);

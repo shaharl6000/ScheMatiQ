@@ -2,7 +2,10 @@
 
 from typing import Optional
 
-from schematiq.value_extraction.config.constants import DISABLE_RETRIEVER
+from schematiq.value_extraction.config.constants import (
+    DEFAULT_MAX_UNITS_PER_DOCUMENT,
+    DISABLE_RETRIEVER,
+)
 
 # When passage-narrowing is disabled (DISABLE_RETRIEVER=True) the full document is
 # always sent downstream, so the unit-identification prompts do not ask the model for
@@ -440,6 +443,25 @@ SYSTEM_PROMPT_UNIT_IDENTIFICATION = SYSTEM_PROMPT_UNIT_IDENTIFICATION.replace(
 USER_PROMPT_TMPL_UNIT_IDENTIFICATION = USER_PROMPT_TMPL_UNIT_IDENTIFICATION.replace(
     "@@UNIT_ID_FORMAT_FIELDS@@", _UNIT_ID_FORMAT_FIELDS
 )
+
+_UNIT_ID_COUNT_RANGE_GUIDANCE = (
+    "- Most documents contain **1-5** primary observation units.\n"
+    "- If you identify more than 8, you are very likely **splitting too finely**.\n"
+)
+
+
+def build_unit_identification_system_prompt(max_units: Optional[int] = None) -> str:
+    """Return the unit-identification system prompt.
+
+    Omits the default 1-5 / >8 count-range guidance when ``max_units`` is
+    raised above ``DEFAULT_MAX_UNITS_PER_DOCUMENT`` (15), so the prompt does
+    not pressure the model to collapse genuinely numerous units.
+    """
+    if max_units is not None and max_units > DEFAULT_MAX_UNITS_PER_DOCUMENT:
+        return SYSTEM_PROMPT_UNIT_IDENTIFICATION.replace(
+            _UNIT_ID_COUNT_RANGE_GUIDANCE, ""
+        )
+    return SYSTEM_PROMPT_UNIT_IDENTIFICATION
 
 
 # ============================================================================

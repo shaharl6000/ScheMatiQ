@@ -113,10 +113,11 @@ class ObservationUnit:
     example_names: Optional[List[str]] = None    # ["GPT-4 on MMLU", "Claude on HumanEval"]
     source_document: Optional[str] = None        # Document that helped define this unit
     discovery_iteration: Optional[int] = None    # Iteration when this unit was discovered
+    max_units_per_document: Optional[int] = None # Optional per-document cap override (default: 15)
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize to dictionary for JSON storage."""
-        result = {
+        result: Dict[str, Any] = {
             "name": self.name,
             "definition": self.definition,
         }
@@ -126,6 +127,8 @@ class ObservationUnit:
             result["source_document"] = self.source_document
         if self.discovery_iteration is not None:
             result["discovery_iteration"] = self.discovery_iteration
+        if self.max_units_per_document is not None:
+            result["max_units_per_document"] = self.max_units_per_document
         return result
 
     @classmethod
@@ -141,6 +144,7 @@ class ObservationUnit:
             example_names=data.get("example_names"),
             source_document=data.get("source_document"),
             discovery_iteration=data.get("discovery_iteration"),
+            max_units_per_document=data.get("max_units_per_document"),
         )
 
 

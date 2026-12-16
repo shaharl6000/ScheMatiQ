@@ -232,6 +232,8 @@ class DataCollectionService:
             }
             if session.observation_unit.example_names:
                 result["observation_unit"]["example_names"] = session.observation_unit.example_names
+            if session.observation_unit.max_units_per_document is not None:
+                result["observation_unit"]["max_units_per_document"] = session.observation_unit.max_units_per_document
 
         if session.statistics and session.statistics.schema_evolution:
             evo = session.statistics.schema_evolution

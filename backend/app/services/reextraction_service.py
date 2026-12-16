@@ -1972,6 +1972,8 @@ class ReextractionService(WebSocketBroadcasterMixin):
                 }
                 if session.observation_unit.example_names:
                     schema_data["observation_unit"]["example_names"] = session.observation_unit.example_names
+                if session.observation_unit.max_units_per_document is not None:
+                    schema_data["observation_unit"]["max_units_per_document"] = session.observation_unit.max_units_per_document
 
             # Save schema file
             session_dir.mkdir(parents=True, exist_ok=True)
