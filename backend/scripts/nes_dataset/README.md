@@ -408,6 +408,65 @@ Tests: `backend/tests/test_nes_negative_sources.py`.
 | conflicting labels for the same NES | 16 | 10 / 6 | 6 | by hand (FEALMRMLDWLGYRT, VKKQFEELTL, LALKLAGLDI, LPSPLASLTL, MVLTREELVI, QQQQLFLQLQILS) |
 | the NES of row N with a mutation | 3 | 0 / 3 | 3 | no, by design (section 4b) |
 
+**What an empty `NESdb Classification` means** (checked 2026-12-15 against the schema that produced the
+export, `nes_table_schema_v9_nes_variants.json`). First, "no class" is **ours, not the extraction's**:
+`label_row` ends with `f"other: {cls or 'no class'} + ..."`, so the string exists only in `label_group`;
+the export's cell is simply empty. Second, the schema gives that column **no way to say "unknown"** -
+column 27 asks "How this NES would be classified by NESdb's criteria, using **exactly one label**" and
+lists six, and unlike nearly every other column it carries no "leave empty if..." clause. The only rule
+that reaches it is the global one in `query`: "If the paper does not report a value, leave the cell empty
+- do not write 'not mentioned' ... The one exception is NES Verdict, which is never left empty."
+
+232 rows (8.9%) have the cell empty, and the verdicts say what happened: `Not tested` 96,
+**`Not CRM1 export (protein level)` 62**, `Proven NES` 56, no verdict 18. It is not a merge artefact and
+not an older schema - all 56 carry v9's `Nes Verdict`, and the empties are scattered (114 documents have
+only some rows empty; the 29 wholly-empty documents hold 40 rows).
+
+**Two thirds of it is a gap in the label set, not a careless miss:**
+
+* the 62 protein-level negatives have **no label that fits**. `query` explicitly asks for "a row for a
+  protein the paper shows is not exported by CRM1 even when no specific segment was tested", but all six
+  labels describe a segment. Empty is the only honest answer.
+* of the 56 `Proven NES`, **20 rest on binding alone** - "binds to CRM1 in vitro", "segment bound CRM1 in a
+  pull-down binding assay" (snurportin-1, Rev, nucleophosmin, RanBP1). All three positive NESdb labels
+  require *export* evidence, reporter or mutation, so none of them fits either.
+* only **10** of the 56 mention an export experiment in the verdict text ("exported EYFP2-SV40NLS
+  reporter", "directed nuclear export of a fused GST-Flag reporter").
+
+**Judged row by row against the evidence cells, not the verdict text** (2026-12-15,
+`no_class_proven_rows_judged.csv`), the picture is better than that keyword count suggested. The three
+positive labels need `CRM1 Dependence of This NES` (which the schema says to leave empty unless the
+dependence was tied to *this segment*) together with export evidence - `Reporter Sufficiency Test` reading
+Exported, `Mutations in NES Blocking Export`, or `Experimentally Validated NES Sequence`, a column the
+schema fills only for "the exact NES segment that this paper tested experimentally and showed to work".
+Of the 56:
+
+| | rows | are they positives? |
+|---|---|---|
+| **A. CRM1 dependence + export evidence** - 23 `NES - reporter`, 2 `NES - reporter and mutation`, 1 `NES - mutation only` | **26** | **yes, and the empty class is a true miss** |
+| B. CRM1 binding or LMB only, no export experiment | 9 | no - and no label fits (the gap above) |
+| C. export shown but CRM1 not tied to the segment | 10 | no - `NES in doubt` fits exactly and was not written |
+| D. verdict asserts Proven NES, no evidence cell filled at all | 11 | unsupported; 10 of them have no peptide either |
+
+Within A the evidence is uneven: 8 carry an explicit reporter result, 2 a mutation result, and **17 rest on
+`Experimentally Validated NES Sequence` alone** - which implies an export experiment by that column's own
+definition but does not name it. 23 of the 26 have a peptide, over 17 proteins, and only 1 has boundaries
+from a prediction tool. So the recoverable positive pool here is **26 rows, 23 of them usable**, not the 10
+the verdict text suggested - and the remaining 30 are correctly refused, 9 of them only because the label
+set has no room for binding-only evidence.
+
+A further wrinkle worth knowing: `NES Verdict`'s own definition makes 'Proven NES' true when "it exported a
+reporter protein ..., **or** mutations ... blocked export ..., **or the segment itself binds CRM1**", while
+the NESdb labels accept only the first two. The two columns are held to different standards **by design**,
+so a binding-only row carrying `Proven NES` with an empty class is the extraction obeying both definitions
+at once, not contradicting itself.
+
+The consequence is systematic: `label_row` makes a positive only when `cls in POSITIVE_CLASSES`, so **an NES
+proven by CRM1 binding without an export assay can never become a training positive**, whatever its verdict
+says. 165 table rows carry a `label_group` starting `other: no class`, 52 of them with a peptide. The repair
+belongs in the schema - a seventh label for binding-only evidence and one for a protein-level negative - not
+in a patch to `label_row`, which is reading the cell correctly.
+
 **The four rules doing the work**, in `label_row` and `dedupe`: boundaries must not come from a prediction
 tool; the experimental verdict must agree with the NESdb class; a positive needs CRM1 evidence (the NES's
 own column or the protein-level one); and the peptide must be **read from the paper**, not sliced out of the
@@ -486,6 +545,348 @@ looking hydrophobic would inject the label.
 Files: `rebuilt_95_rows_checked.csv` (every row with its rebuilt window, provenance and overlap with
 training), `coord_graded_rows.csv` (the 1377 graded rows), `uniprot_features_cache.json`,
 `uniprot_chains_cache.json`.
+
+**4. Measured: the rebuilt rows put in the table as ordinary rows.** They are ordinary rows - a paper's
+verdict on a segment, the same population as every other row - so they go into the table itself and not
+into the `--decoys` / `--variants` side channel, which exists for synthetic windows and for mutants (a
+different question). `make_augmented_table.py` fills `nes_peptide`, marks
+`prov_peptide_from_coordinates = 1`, sets `nes_confirmed_by_peptide = 0` (it was sliced, not read), and
+then hands the frame to the pipeline's **own** `dedupe()`, which judges them by the rules it applies to
+everything else. `dedupe()` reproduces the current table's 634 exactly, and on the filled frame it accepts
+**38 of the 69**: 17 are duplicates of a row already in and 14 overlap one with the same label. 672
+trainable rows (390/162 train, 73/47 test), 12 split groups that were not represented before.
+`embed_nes_aaindex.py`, `embed_nes_esm.py` and `nes_accessibility.py --offline` were re-run on the new
+table so the new rows carry the same blocks - a row missing a block would make missingness itself a signal.
+
+| ens, pooled out-of-fold | 634-row table | 672-row table |
+|---|---|---|
+| sequence + position (47) | 0.644 | 0.651 |
+| + AAindex (103) | 0.647 | 0.660 |
+| + ESM-2 (423) | 0.695 | 0.708 |
+| + accessibility (439) | **0.716** | **0.722** |
+| held-out test | 0.745 `[0.652, 0.828]` (117 rows) | 0.741 `[0.649, 0.823]` (120 rows) |
+
+Those two columns score different sets of rows, so the provenance column earns its keep: train with and
+without the 38, score **only the original 634** either way. On the table's own folds that is CV
+0.715 -> 0.720 and test 0.745 -> 0.741; over 5 independent fold assignments the paired difference is
+**+0.007 +/- 0.004, positive in 5 of 5**. So the rows help, slightly and consistently, and that gain is
+already net of the ~1 in 3 of them whose window is wrong. A test set of 117 rows cannot resolve a move of
+0.007 in either direction.
+
+Not adopted into `build_nes_predictor_table.py`: +0.007 does not pay for a second way of deciding what a
+peptide is, and the scripts above reproduce the table whenever the question is reopened.
+
+**5. Which slices the +0.007 came from** (`gain_by_cluster.py`: the same two arms, paired over 5 fold
+assignments, each slice its own before/after; the scored set is always the original 517 train rows):
+
+| slice | n | without | with | paired difference |
+|---|---|---|---|---|
+| exposed, 0-30% buried | 223 | 0.746 | 0.747 | +0.001 +/- 0.002 (2/5) |
+| **30-60% buried** | 100 | 0.647 | 0.667 | **+0.020 +/- 0.006 (5/5)** |
+| 60-100% buried | 99 | 0.586 | 0.599 | +0.013 +/- 0.011 (4/5) |
+| **no AlphaFold structure** | 95 | 0.686 | 0.707 | **+0.021 +/- 0.020 (4/5)** |
+| ESM cluster 2 (the easy one, 0.79) | 125 | 0.791 | 0.791 | +0.000 (3/5) |
+| ESM cluster 1 (the bulk) | 287 | 0.663 | 0.671 | +0.008 +/- 0.005 (5/5) |
+| AAindex clusters 0 / 4 / 6 | 80/99/77 | 0.718/0.672/0.650 | 0.739/0.694/0.668 | +0.021 / +0.022 / +0.018 |
+| AAindex cluster 3 | 69 | 0.645 | 0.637 | **-0.008 +/- 0.004 (0/5)** |
+| sequence+position cluster 1 / 0 | 257/260 | 0.693/0.705 | 0.708/0.705 | +0.015 (5/5) / -0.000 (2/5) |
+
+**The gain lands where the model was weakest and nowhere else.** Every slice already above 0.74 - the
+exposed rows, ESM cluster 2 - moves by 0.000 to 0.001, while the middling and structureless slices move by
+0.020. AAindex cluster 3 is the only slice that consistently loses, and 0.008 over 69 rows is the size of
+one or two misplaced windows. The 38 rows themselves are spread (15 exposed, 3 middle, 5 buried, 15 with no
+structure; 25 positive), so this is not a slice being fed its own kind - with one exception worth noting:
+the rows with no AlphaFold structure gained the most, and 15 of the 38 are exactly that.
+
+## 4f. Rows the label rule refused but the evidence cells support (2026-12-15)
+
+Two refusals in `label_row()`/`dedupe()` turn out to be recoverable from cells the pipeline does not read.
+
+**An empty class with the evidence present.** 23 of the 26 rows judged in 4d - `NES Verdict` = Proven NES,
+`NESdb Classification` empty, `CRM1 Dependence of This NES` filled, and export evidence in a cell - carry a
+peptide already. What they lack is only the class, so they were given label 1.
+
+**A peptide that sits in the next column.** `peptide_of()` reads `Nes Peptide Sequence` and nothing else. Of
+the 222 labelled rows refused for having no peptide, **21 carry a usable sequence in `Experimentally
+Validated NES Sequence`** - the column the schema fills only for "the exact NES segment that this paper
+tested experimentally and showed to work". Five are longer than 25 residues (whole constructs, up to 58) and
+were left out; 16 were taken, 15 positive and one negative. All 11 of their proteins are `no UniProt match`,
+so these are precisely the rows the coordinate rebuild of 4e could never reach - mostly viral: capsid, HBV
+X, matrix protein, NS2, HTLV-1 bZIP, BRO-D.
+
+Nothing entered from a predictor. Three tests were applied to all 39: the pipeline's own `FROM_PREDICTOR`
+rule, the `Predicted only` class, and a wider net of tool names (NetNES, LocNES, NESmapper, Wregex, ELM,
+PSORT, "predict", "in silico"). **All three caught nothing.** 22 of the 39 do name an experimental boundary
+(`Reporter-tested segment`, `Structure`, `Mapped by truncations`); the other 17 rest on `Earlier report`,
+`Consensus match` or an empty cell - not a predictor, but not a boundary measured in that paper either.
+Three are `Consensus match` alone.
+
+`dedupe()` then accepted **20 of the 39** (8 duplicates, 11 same-label overlaps) - 19 positive, 1 negative -
+for **648 trainable rows**, 10 new split groups. Six previously trainable rows left, each displaced by its
+own twin under a different name (Snurportin 1, Survivin, nucleophosmin, RanBP1, PLC-delta 1, SBP2), same
+label and nearly the same peptide: a swap, not a loss.
+
+| | peptide only | + AAindex | + ESM-2 | + accessibility | held-out TEST |
+|---|---|---|---|---|---|
+| 648 rows | 0.652 | 0.648 | 0.700 | **0.718** | 0.745 [0.647, 0.831] |
+| 634 rows (adopted) | 0.644 | 0.647 | 0.695 | 0.716 | 0.745 [0.652, 0.828] |
+
+Scoring only the 628 original rows in both arms: CV 0.711 -> 0.715, TEST 0.740 -> 0.744, and over 5
+independent fold assignments **+0.002 +/- 0.004, positive in 4 of 5**. Real, tiny, and the same per-row size
+as the 38 rebuilt rows of 4e.
+
+### Held out, they score like ordinary positives - which is why they add so little
+
+Each new row scored by a model trained without any row from its split group, against the original rows
+scored out of fold by the same pipeline:
+
+| | new positives (19) | original positives (~440) |
+|---|---|---|
+| median score | 0.508 | 0.498 |
+| AUC against the 196 original negatives | 0.776 [0.649, 0.903] | 0.712 |
+| above the 80%-recall cut (0.324) | 18 of 19 (95%) | 80% by construction |
+
+The interval overlaps the yardstick, so the honest reading is *indistinguishable from the positives the
+model already has*, not better. Highest: beta-arrestin2 `IVFEDFARLRLKKGM` 0.731, `VDEVARQLERSAL` 0.688,
+RanBP1 `HAEKVAEKLEALSVKEET` 0.676. Lowest: COP9 `LSYIGSKVLC` 0.318, HBV X `LPKLLHKRTLGL` 0.375, Neurogenin 3
+`YIWALTQTLRIA` 0.389. The one new negative, E4 34 kDa `LYPELRRILTITEDGQGL`, scored 0.403 - the 62nd
+percentile of the original negatives.
+
+95% of them clear the model's working threshold without being seen. They are not new information, they are
+more of the same, which is 5i's point from the other side: the ceiling is the near-miss task, and more
+easy positives do not touch it.
+
+## 4g. Does an older export hold NESs the current one lost? (2026-12-15)
+
+The 2026-11-30 export (1388 rows, 689 documents, the pre-v9 schema) against the merged 12-13 table (2618
+rows, 818 documents). Only **18 documents** are in the old one and not the new - 30 rows, 18 of them
+`Predicted only`, one positive and that one without a peptide.
+
+Of its **460** rows that are a positive class with a proven verdict and a peptide: 396 appear verbatim in the
+merged table, 36 contain or are contained by a row already there, 13 share 8+ residues - **445 already
+represented, 15 nowhere at all.**
+
+Those 15 were then arbitrated against the real protein sequence, the one source neither extraction wrote:
+cut the window at the coordinates the old run gave and see what is actually there. **13 of the 15 are wrong
+in the 11-30 run** - `LVVLPLKLKL` for the true `LVVLPLELKL` (Fbxo7), `PHKTFRKRL` for `PHKTFRKLRL` (Wee1),
+`SRDLVVSYVNTNMGL` for `SRDLVVNYVNTNVGL` (HBV core), or a sequence from somewhere else entirely (N-WASP, NIb,
+RdRp, capsid, PP2A B56alpha, E1). Two are right:
+
+* **SENP2 317-332 `LEPDLSEEVSARLRLG`** - the merged table already holds this row, label 1, coordinates and
+  all, with no peptide. It is one of 4e's 95 rebuildable rows, and the old export **independently confirms
+  the residues the rebuild produced**.
+* **Spastin 195-204 `LEKMQPVLPF`** - `NES - mutation only`, matches the sequence exactly, and genuinely
+  absent from the merged table, which carries only spastin 124-133 unlabelled. One real positive, not added.
+
+So an older export is not a source of missed NESs; it is the noisier of the two. The newer extraction
+reproduces 86% of its positives verbatim and corrects most of the rest.
+
+### A by-product worth more than the search: 8% of training peptides are a letter or two off
+
+SENP2 row 1228 - trainable, label 0 - carries `MYRWLVRIIGTIFRF` where the protein reads `MYRWLVRILGTIFRF`.
+Measured over the whole table, of the **602** trainable rows that have both a peptide and a protein
+sequence:
+
+| | rows | |
+|---|---|---|
+| peptide found verbatim in the protein | 533 | 88.5% |
+| not found, but a window differs by 1-2 letters | **48** | **8.0%** |
+| neither | 21 | 3.5% (isoform, paralog or species) |
+
+Examples: Rev `CLPPLERLTL` for `QLPPLERLTL`, AMPK `...LITTLAR` for `...LITALAR`, septin-2, APC, BID. This is
+transcription noise in the model's central feature, and it can be repaired label-blind by snapping each
+peptide to its best-matching window in the UniProt sequence - the sequence is not an extraction product at
+all. The one hazard is a row whose peptide is a deliberate mutant (two of the examples are label 0), so any
+such repair has to refuse changes that restore an alanine. Not done.
+
+## 4h. Is the 0.70 label noise hiding a better model? (2026-12-16)
+
+Put to us as a hypothesis: *"if I had 30% labelling errors I would have no chance of passing 70%"* - with the
+suggestion to build a small, high-reliability set of 30-40 NESs, with hard evidence that they bind at the
+right site, and see what the model scores on those alone. Three measurements answer it, and the third one
+corrects a claim this README made earlier.
+
+Scripts: `label_noise_curve.py`, `build_gold_standard_set.py`, `measure_gold_standard_set.py`,
+`diagnose_negatives.py`, on the 648-row table of 4f via the shared loader `augmented_stack.py`. All four
+read their inputs from `$NES_WORK`.
+A self-contained write-up of 4h and 4i together, readable without this README, is in
+`label_reliability_report.md`.
+
+### 1. What label noise actually costs, measured
+
+Flip a given fraction of the 648 labels at random and re-run the whole pipeline (`ens`, 439 columns, 4
+grouped folds, 3 repeats). Two readings each time: score the predictions against the *clean* labels (how much
+real signal the model lost) and against the *noisy* labels (what a noisy table would report).
+
+| flipped | scored on clean labels | scored on the noisy labels |
+|---|---|---|
+| 0% | 0.717 +/- 0.005 | 0.717 +/- 0.005 |
+| 5% | 0.714 +/- 0.008 | 0.689 +/- 0.010 |
+| 10% | 0.689 +/- 0.012 | 0.632 +/- 0.006 |
+| 20% | 0.653 +/- 0.004 | 0.566 +/- 0.011 |
+| 30% | 0.623 +/- 0.014 | 0.576 +/- 0.016 |
+
+30% flips cost **0.142** as measured (0.717 -> 0.576), a slope of 0.0047 AUC per 1% flipped. Inverted
+linearly, a true 0.90 would have to be buried under about **39%** wrong labels to surface as our 0.718. The
+honest range is lower - 15-25% - for two reasons that pull in opposite directions: a stronger underlying
+signal loses *more* per flip, and random flips are a **lower bound**, because real extraction noise is
+correlated (one bad paper, one misread figure, a whole protein) and correlated noise is more damaging than
+the same amount scattered. Either way the hypothesis is testable, not rhetorical: we need to know whether our
+error rate is nearer 5% or nearer 30%.
+
+### 2. The high-reliability set, built both ways
+
+Not just "proven NES" - a row enters the gold set only if the residues themselves can be checked. The six
+criteria over the 648 trainable rows, and how many rows each one admits:
+
+| criterion | rows |
+|---|---|
+| NESdb lists this sequence for this protein | 208 |
+| UniProt: the peptide is at the stated residues | 317 |
+| CRM1 evidence tied to this segment, not the protein | 402 |
+| reporter assay | 283 |
+| mutation of the segment changes localisation | 336 |
+| length 8-25 | 606 |
+
+**Gold positives: 133** (97 of them with reporter *and* mutation), 97 split groups, 112 proteins, median
+length 11. The advisor asked for 30-40; the table supports four times that, which is itself a result.
+
+**Gold negatives: 82** - the side nobody asks for and the side that turns out to matter. A segment the paper
+actually tested, which did not export, with the residues verified against UniProt. 47 groups, 54 proteins.
+
+### 3. What it scores - and where the gain really comes from
+
+One out-of-fold score vector over all 648 rows (the model never sees a gold flag), then sliced. Same folds,
+3 fold assignments:
+
+| comparison | n | AUC |
+|---|---|---|
+| everything (the number we quote) | 451+ / 197- | 0.717 +/- 0.005 |
+| **GOLD positives vs GOLD negatives** | 133+ / 82- | **0.757 +/- 0.011** |
+| reporter AND mutation vs GOLD negatives | 97+ / 82- | 0.752 +/- 0.010 |
+| gold positives vs ORDINARY negatives | 133+ / 115- | 0.673 +/- 0.015 |
+| ordinary positives vs GOLD negatives | 318+ / 82- | 0.771 +/- 0.003 |
+| ordinary vs ordinary | 318+ / 115- | 0.686 +/- 0.003 |
+
+Gold against gold is **+0.040** over the headline. Decomposed: swapping only the positives is **-0.013**,
+swapping only the negatives is **+0.085**. The whole gain, and more, is on the negative side. Our best
+positives are not better classified than our ordinary ones - if anything slightly worse, which fits 5i: the
+well-documented NESs are the canonical ones, and canonical is not the same as easy.
+
+### 4. And the +0.085 is selection, not corrected labels
+
+The tempting reading - "the gold negatives are cleaner, so this is noise we removed" - does not survive 4i's
+arm C, which repaired 43 transcription slips and moved the AUC by **-0.003**. If fixing residues is worth
+nothing, residue noise cannot be what the +0.085 recovers. What it is instead:
+
+| | median out-of-fold score | above the positive median (0.493) |
+|---|---|---|
+| positives | 0.493 | - |
+| gold negatives | 0.305 | 15% |
+| ordinary negatives | 0.367 | 26% |
+
+The ordinary negatives split by *why* they failed the bar:
+
+| reason | n | median | above pos. median |
+|---|---|---|---|
+| nothing to check against (no sequence, no match) | 75 | 0.357 | 25% |
+| peptide not in the protein at all | 22 | 0.353 | 23% |
+| peptide in the protein, elsewhere | 6 | 0.414 | 33% |
+| peptide at the stated residues (excluded on another criterion) | 5 | 0.477 | 40% |
+| numbering differs | 5 | 0.297 | 40% |
+| only a residue range, no peptide | 2 | 0.435 | 0% |
+
+The gold negatives are simply **easier**: a segment somebody cut out deliberately and watched fail. The
+ordinary negatives are the hard ones, and 97 of the 115 cannot be verified at all - 75 with nothing to check
+against, 22 whose peptide is not in the protein. Their labels are sound: 111 of 115 carry verdict `Proven not
+NES`, 106 carry class `Not an NES`. It is the *residues* that are unverifiable, not the biology.
+
+So the five rows that are verified and still ordinary score **highest of all** (0.477, 40% above the positive
+median) - which is the cleanest statement of the point. Reliability of the label is not what separates these
+groups. Difficulty is.
+
+### What this says to the hypothesis
+
+| | |
+|---|---|
+| the highest-reliability subset, both sides | **0.757** |
+| what the noise curve says cleaning 8-10% would buy | +0.04 to +0.08 |
+| what repairing the residues actually bought (4i, arm C) | **-0.003** |
+| best window redefinition tried (4i, arm B') | **+0.002** |
+
+The suspicion is sound as reasoning and fails as measurement. There is no 30% error rate: the verifiable
+fraction is ~5-10%, and it sits where the model is not looking. 0.757 on the gold set is a real improvement
+over 0.717 and nowhere near 0.85-0.90, so "0.70 is noise masking a 0.90" is not supported. What is supported
+is the narrower claim: **the negatives are the weak side of the table.** That is 5i again - the ceiling is the
+near-miss task - reached from the label-quality direction instead of the feature direction.
+
+The actionable residue is not a cleaning pass. It is that **97 of our 197 negatives cannot be checked at
+all**, which is a visibility hole, not noise: we do not know what they are. Hence the `Residue Verification`
+column proposed at the end of 4i - not because it would raise the score, but because without it we cannot say
+what the score was measured on.
+
+## 4i. Which window do we train on - the printed peptide, the coordinates, or the sequence (2026-12-16)
+
+The table gives three different answers to "where is the NES": the peptide as the paper prints it, the
+coordinates in the paper's numbering, and the protein sequence those coordinates index into. We train on the
+first. Four arms, identical rows, labels and folds, 3 fold assignments:
+
+Scripts: `build_window_variants.py` (B, C), `build_window_variants_corroborated.py` (B', mutant-safe C),
+`compare_window_definitions.py`.
+
+| arm | definition | AUC | paired vs A |
+|---|---|---|---|
+| A | the printed peptide (what we use now) | 0.717 +/- 0.005 | - |
+| B | the coordinate window, always | 0.694 +/- 0.011 | **-0.024 +/- 0.009** (better in 0 of 3) |
+| B' | the coordinate window where it corroborates the peptide | **0.720 +/- 0.004** | +0.002 +/- 0.001 (better in 3 of 3) |
+| C | the printed peptide snapped to the protein sequence | 0.715 +/- 0.003 | -0.003 +/- 0.003 (better in 1 of 3) |
+
+B changed 166 rows, B' 110, C 43.
+
+**B is refused outright.** Importing the paper's numbering blind costs 0.024 - the coordinates are in the
+paper's own numbering, which may be an isoform, a construct or a different species, and cutting UniProt at
+them produces a different peptide. The example that made us build B' in the first place: a row whose printed
+peptide is `ERLPPIGLL` and whose coordinate window reads `GTDDQLRFA`. Not a near miss - a different place in
+the protein.
+
+**B' is real and negligible.** Use the coordinate window only where it already agrees with the printed
+peptide, i.e. only to *extend* a peptide the coordinates confirm: +0.002, positive in 3 of 3 assignments.
+Consistent, and the size of noise. Not adopted; the complexity is not worth 0.002.
+
+**C is the one that teaches something.** Snapping each printed peptide to its best-matching window in the
+UniProt sequence repairs the 8% transcription slips of 4g - Rev `CLPPLERLTL` -> `QLPPLERLTL`, AMPK, septin-2,
+APC - and moves the model by **-0.003**. Three rows were refused as deliberate mutants, where snapping would
+have restored the wild-type residue from an engineered alanine (Dapper1, STAT, Ret finger protein).
+
+4g called those slips "transcription noise in the model's central feature". **That framing was wrong and this
+measurement is the correction:** the model is not sensitive to one or two residues inside an 11-mer, because
+its features are position-agnostic - composition, AAindex means, and an 8M ESM-2 that does not distinguish a
+conservative substitution. The slips are a genuine quality defect that costs **zero AUC**: they damage
+agreement with NESdb, any future positional feature, and anyone reading a row as a fact - but not this score.
+Which is also the warning on 5e/5h from a new direction: a repair that does not move the number is not
+thereby worthless, and a repair that does is not thereby real.
+
+### What to change in the extraction schema
+
+Nothing here is an extraction bug - the model reads what the paper printed, and the paper printed it. The
+schema can still ask for more than it does. Proposed for v10, in order of what the measurements support:
+
+1. **`NES Peptide Sequence`** - add: *verify the sequence against the protein record before writing it; if the
+   residues as printed are not found, write them as printed and record the discrepancy rather than correcting
+   it.* This keeps the paper's claim and the protein's truth distinguishable, which is exactly what 4g had to
+   reconstruct after the fact.
+2. **`NES Coordinates`** - add: *state whose numbering, and whether the peptide at those residues in the
+   canonical sequence matches the peptide reported.* B's -0.024 is the cost of not knowing this.
+3. **A new column, `Residue Verification`** - one of `verified against the canonical sequence` / `found
+   elsewhere in the protein` / `not found` / `no sequence available` / `deliberate mutant`. This is the
+   highest-value item on the list: it is the column that would have told us, without a day of work, that 97
+   of our 197 negatives are unverifiable, and it is the only way to report what a score was measured on.
+4. **`Source of NES Boundaries`** - the 17 rows of 4f that rest on `Earlier report` or `Consensus match` need
+   the PMID of the earlier report, and `Consensus match` needs to say which consensus. As written, the value
+   cannot be audited.
+5. **Two class labels that do not exist** - `NES - binding only` and `Not CRM1 cargo (protein level)`. 4d
+   found 9 rows with proven CRM1 binding and no export assay, which the current enumeration cannot express,
+   so they can never become positives. See `nesdb-class-empty-is-schema-gap`.
 
 ## 5. A tree model on the hydrophobic pattern
 
