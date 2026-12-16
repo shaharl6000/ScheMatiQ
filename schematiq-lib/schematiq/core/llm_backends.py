@@ -40,10 +40,19 @@ _RATE_LIMIT_STATUS_CODE = 429
 # because it is classified separately and uses the provider's own retry hint.
 _TRANSIENT_STATUS_CODES = frozenset({408, 500, 502, 503, 504})
 _AUTH_STATUS_CODES = frozenset({401, 403})
-# Transport failures carry no HTTP status, so they need their own check. These
-# are the two the google-genai client retries internally, and generation is a
-# read-only call, so replaying it has no side effect beyond the token cost.
-_TRANSPORT_RETRY_ERRORS = (httpx.TimeoutException, httpx.ConnectError)
+# Transport failures carry no HTTP status, so they need their own check.
+# Timeouts and connect errors are the two the google-genai client retries
+# internally. A dropped connection ("Server disconnected without sending a
+# response", httpx.RemoteProtocolError) and a read reset (httpx.ReadError) are
+# just as transient: without them, one dropped connection failed a whole
+# document. Generation is a read-only call, so replaying it has no side effect
+# beyond the token cost.
+_TRANSPORT_RETRY_ERRORS = (
+    httpx.TimeoutException,
+    httpx.ConnectError,
+    httpx.RemoteProtocolError,
+    httpx.ReadError,
+)
 
 
 def _status_code(error: BaseException) -> Optional[int]:
@@ -113,6 +122,16 @@ def _is_missing_cache_error(error: BaseException) -> bool:
     without the cache.
     """
     return _status_code(error) in (403, 404) and "cachedcontent" in str(error).lower()
+
+
+def _is_schema_too_complex_error(error: BaseException) -> bool:
+    """Check if Gemini rejected the response_schema as too complex to serve.
+
+    Gemini answers with 400 INVALID_ARGUMENT "The specified schema produces a
+    constraint that has too many states for serving" when a schema has many
+    or long-named properties (e.g. 36 extraction columns with long names).
+    """
+    return _status_code(error) == 400 and "too many states" in str(error).lower()
 
 
 def _is_invalid_api_key_error(error: BaseException) -> bool:
@@ -999,6 +1018,9 @@ class GeminiLLM(LLMInterface):
                 return content
 
             except Exception as e:
+                if "response_schema" in config_kwargs and _is_schema_too_complex_error(e):
+                    config = self._drop_response_schema(config_kwargs)
+                    continue
                 error_str = str(e)
                 last_exception = e
                 elapsed = time.time() - start_time
@@ -1061,6 +1083,21 @@ class GeminiLLM(LLMInterface):
 
         # Re-raise the last exception (GeminiLLM.generate)
         raise last_exception
+
+    def _drop_response_schema(self, config_kwargs: dict):
+        """Rebuild the request config without response_schema, keeping JSON output.
+
+        Gemini rejects a schema it cannot compile ("too many states"); the
+        prompt still describes the JSON format, so the call is sent again
+        without the constraint instead of failing the unit.
+        """
+        logger.warning(
+            "Gemini rejected the response schema as too complex (model=%s); "
+            "retrying without controlled generation",
+            self.model,
+        )
+        config_kwargs.pop("response_schema", None)
+        return self.types.GenerateContentConfig(**config_kwargs)
 
     # ── Context Caching ──────────────────────────────────────────────
 
@@ -1216,6 +1253,9 @@ class GeminiLLM(LLMInterface):
                 return content
 
             except Exception as e:
+                if "response_schema" in config_kwargs and _is_schema_too_complex_error(e):
+                    config = self._drop_response_schema(config_kwargs)
+                    continue
                 error_str = str(e)
                 last_exception = e
                 elapsed = time.time() - start_time

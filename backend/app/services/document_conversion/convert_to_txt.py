@@ -14,6 +14,7 @@ structured logging instead of print()).
 
 from __future__ import annotations
 
+import collections
 import logging
 import os
 import re
@@ -23,6 +24,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -554,15 +556,33 @@ def _close_layout_document(layout_doc) -> None:
         logger.debug("PyMuPDF could not close a document", exc_info=True)
 
 
-def _page_line_layout(layout_doc, index: int) -> Optional[Tuple[list, list]]:
+def _rawdict_chars(blocks) -> list:
+    """All characters of a PyMuPDF rawdict's text blocks, spaces included."""
+    return [ch for block in blocks if block.get("type") == 0
+            for line in block["lines"] for span in line["spans"] for ch in span["chars"]]
+
+
+def _page_line_layout(layout_doc, index: int) -> Optional[Tuple[list, list, list]]:
     """PyMuPDF's upright text lines on page *index* -- (line bboxes in reading
-    order, their non-space characters) as plain data -- or None."""
+    order, their non-space characters, and -- when the clip path hides some
+    text -- (every character shown, every character hidden)) as plain data,
+    or None.
+
+    PyMuPDF leaves out text outside the clip path, as a viewer does;
+    pdfplumber keeps it. MDPI embeds each figure as a page of the review
+    manuscript clipped to the figure, so every figure page carried that
+    page's hidden text too ("Viruses 2023, 15, x FOR PEER REVIEW"), and the
+    paper's text came out twice, once glued ("whichservedasaloadingcontrol").
+    The characters PyMuPDF finds only with clipping off are those."""
     try:
         with PYMUPDF_LOCK:
             layout_page = layout_doc[index]
             if layout_page.rotation:
                 return None
             blocks = layout_page.get_text("rawdict")["blocks"]
+            clip_flag = getattr(pymupdf, "TEXT_MEDIABOX_CLIP", 0)
+            unclipped = (layout_page.get_text("rawdict", flags=pymupdf.TEXTFLAGS_RAWDICT & ~clip_flag)["blocks"]
+                         if clip_flag else None)
     except Exception:
         logger.debug("PyMuPDF could not lay out page %d", index + 1, exc_info=True)
         return None
@@ -576,7 +596,20 @@ def _page_line_layout(layout_doc, index: int) -> Optional[Tuple[list, list]]:
                 continue  # rotated text: left to the leftover pass of _extract_page_text_by_lines
             lines.append(line["bbox"])
             layout_chars.extend(ch for span in line["spans"] for ch in span["chars"] if not ch["c"].isspace())
-    return lines, layout_chars
+    clipped = None
+    if unclipped:
+        shown_chars = _rawdict_chars(blocks)
+        shown = collections.Counter((round(ch["bbox"][0], 1), round(ch["bbox"][1], 1), ch["c"]) for ch in shown_chars)
+        hidden = []
+        for ch in _rawdict_chars(unclipped):
+            key = (round(ch["bbox"][0], 1), round(ch["bbox"][1], 1), ch["c"])
+            if shown[key]:
+                shown[key] -= 1
+            else:
+                hidden.append(ch)
+        if hidden:
+            clipped = (shown_chars, hidden)
+    return lines, layout_chars, clipped
 
 
 def _coordinate_offset(chars: list, layout_chars: list) -> Optional[Tuple[float, float]]:
@@ -630,9 +663,15 @@ def _line_word_tolerance(line_chars: list, page_tolerance: dict) -> dict:
     gaps of ~0.25 em but under the 3pt default, came out glued
     ("thecytoplasm.Cytoplasmiclocation"). On 415 papers this rule split 367
     lines and cut no word in two.
+
+    A line with a stray space glyph or two counts too, as a page does
+    (_MAX_SPACE_CHAR_FRACTION): MDPI captions put one after "Figure 1." and
+    draw the rest word by word ("Figure1. EBOVVP24undergoesnucleocytoplasmic").
     """
-    if len(line_chars) >= _MIN_CHARS_FOR_LINE_GAP_ANALYSIS and not any(c["text"].isspace() for c in line_chars):
-        return {**page_tolerance, "x_tolerance_ratio": _WORD_GAP_EM}
+    if len(line_chars) >= _MIN_CHARS_FOR_LINE_GAP_ANALYSIS:
+        spaces = sum(1 for c in line_chars if c["text"].isspace())
+        if spaces / len(line_chars) <= _MAX_SPACE_CHAR_FRACTION:
+            return {**page_tolerance, "x_tolerance_ratio": _WORD_GAP_EM}
     return page_tolerance
 
 
@@ -642,7 +681,7 @@ def _extract_page_text_by_lines(page: "pdfplumber.page.Page", line_layout: Tuple
     cover the page."""
     if getattr(page, "rotation", 0) not in (0, None):
         return None
-    lines, layout_chars = line_layout
+    lines, layout_chars = line_layout[:2]
     upright = [c for c in page.chars if c.get("upright", True)]
     visible = [c for c in upright if not c["text"].isspace()]
     if not visible:
@@ -714,14 +753,88 @@ def _extract_leftover_text(chars: list, tolerance: dict) -> str:
     return "\n".join(text for text in texts if text)
 
 
-def _extract_page_text(page: "pdfplumber.page.Page", line_layout: Optional[Tuple[list, list]] = None) -> str:
+_SAME_CHAR_PT = 0.4  # how far apart the two libraries may place one character
+
+
+def _drop_off_page_chars(page: "pdfplumber.page.Page") -> None:
+    """Remove from *page* (in place) the characters whose centre lies outside
+    the page box, which no viewer shows: the rest of the manuscript page an
+    MDPI figure is cut from runs past the page's edges."""
+    x0, top, x1, bottom = page.bbox
+    chars = page.chars
+
+    def on_page(c: dict) -> bool:
+        cx, cy = (c["x0"] + c["x1"]) / 2, (c["top"] + c["bottom"]) / 2
+        return x0 - 1 <= cx <= x1 + 1 and top - 1 <= cy <= bottom + 1
+
+    kept = [c for c in chars if on_page(c)]
+    if len(kept) < len(chars):
+        chars[:] = kept
+
+
+def _drop_clipped_chars(page: "pdfplumber.page.Page", line_layout: tuple) -> None:
+    """Remove from *page* (in place, as _decode_symbol_font_chars does) the
+    upright characters a viewer does not show because the clip path hides
+    them: those PyMuPDF finds only with clipping off (_page_line_layout).
+
+    Hidden text can lie right over the shown text (MDPI's manuscript page
+    under the paper's own), so each pdfplumber character is matched to one
+    PyMuPDF character by position and text, a shown one first."""
+    if len(line_layout) < 3 or not line_layout[2]:
+        return
+    _, layout_chars, (shown_chars, hidden) = line_layout
+    chars = page.chars
+    visible = [c for c in chars if c.get("upright", True) and not c["text"].isspace()]
+    offset = _coordinate_offset(visible, layout_chars) if visible else None
+    if offset is None:
+        return
+    dx, dy = offset
+
+    def by_row(items) -> dict:
+        rows: dict = {}
+        for ch in items:
+            x0, y0, _, y1 = ch["bbox"]
+            entry = [x0 + dx, (y0 + y1) / 2 + dy, ch["c"], False]  # last: taken
+            rows.setdefault(round(entry[1]), []).append(entry)
+        return rows
+
+    shown_rows, hidden_rows = by_row(shown_chars), by_row(hidden)
+
+    def take(rows: dict, c: dict) -> bool:
+        cy = (c["top"] + c["bottom"]) / 2
+        near = [e for row in (round(cy) - 1, round(cy), round(cy) + 1) for e in rows.get(row, ())
+                if not e[3] and abs(e[0] - c["x0"]) <= _SAME_CHAR_PT and abs(e[1] - cy) <= 1.0]
+        match = next((e for e in near if e[2] == c["text"]), near[0] if near else None)
+        if match is None:
+            return False
+        match[3] = True
+        return True
+
+    kept = []
+    for c in chars:
+        if not c.get("upright", True) or take(shown_rows, c) or not take(hidden_rows, c):
+            kept.append(c)
+    if len(kept) < len(chars):
+        chars[:] = kept
+
+
+def _extract_page_text(page: "pdfplumber.page.Page", line_layout: Optional[tuple] = None) -> str:
     """A page's text: in the PDF's own line order when PyMuPDF's layout covers
     the page, otherwise through the gutter search."""
     try:
         _decode_symbol_font_chars(page)
+        _attach_floating_accents(page)
     except Exception:
         logger.debug("Symbol font decoding failed", exc_info=True)
+    try:
+        _drop_off_page_chars(page)
+    except Exception:
+        logger.debug("Dropping off-page text failed", exc_info=True)
     if line_layout is not None:
+        try:
+            _drop_clipped_chars(page, line_layout)
+        except Exception:
+            logger.debug("Dropping clipped text failed", exc_info=True)
         try:
             text = _extract_page_text_by_lines(page, line_layout)
             if text is not None:
@@ -792,6 +905,69 @@ def _decode_symbol_font_chars(page: "pdfplumber.page.Page") -> None:
 
 
 # ---------------------------------------------------------------------------
+# Accents drawn over their letter
+# ---------------------------------------------------------------------------
+# TeX and some Elsevier fonts build an accented letter from two glyphs, the
+# accent placed over the letter, so it came out beside it: "ˇZemgulyt_e",
+# "Vuka≤sinovi´c", "BP Clonase R◯". The accent is recognised by overlapping
+# its letter, which no character of its own does.
+_FLOATING_ACCENTS = {
+    "`": "̀", "´": "́", "ˆ": "̂", "˜": "̃", "¯": "̄", "˘": "̆",
+    "˙": "̇", "¨": "̈", "˚": "̊", "˝": "̋", "ˇ": "̌", "¸": "̧", "˛": "̨",
+}
+_CM_ROMAN_FONT = re.compile(r"(?:TeX_)?CM_Roman(?:_\w+)?$")
+_ENCIRCLED = {"R": "®", "C": "©"}
+
+
+def _accent_mark(c: dict) -> Optional[str]:
+    """The combining mark *c* stands for when it is drawn over a letter."""
+    text = c["text"]
+    if text in _FLOATING_ACCENTS:
+        return _FLOATING_ACCENTS[text]
+    font = _SUBSET_PREFIX.sub("", c.get("fontname", ""))
+    if text == "≤" and _CMSY_FONT.match(font):
+        return "̌"  # AdvP4C4E59's C20 is the caron, cmsy's ≤ elsewhere
+    if text == "_" and _CM_ROMAN_FONT.match(font):
+        return "̇"  # OT1 has no underscore; 95 is the dot accent
+    if text == "◯":
+        return "⃝"
+    return None
+
+
+def _attach_floating_accents(page: "pdfplumber.page.Page") -> None:
+    """Put each accent drawn over a neighbouring letter on that letter
+    ("Ž", "ć", "®"), in place, and drop the accent's own character."""
+    chars = page.chars
+    attached = set()
+    for i, c in enumerate(chars):
+        mark = _accent_mark(c)
+        width = c["x1"] - c["x0"]
+        if mark is None or width <= 0 or not c.get("upright", True):
+            continue
+        for j in (i + 1, i - 1):
+            if not 0 <= j < len(chars) or j in attached:
+                continue
+            base = chars[j]
+            if len(base["text"]) != 1 or not base["text"].isalpha() or not base.get("upright", True):
+                continue
+            overlap = min(c["x1"], base["x1"]) - max(c["x0"], base["x0"])
+            if overlap < 0.5 * min(width, base["x1"] - base["x0"]):
+                continue
+            if abs(base["bottom"] - c["bottom"]) > max(c["size"], base["size"]):
+                continue
+            if mark == "⃝":
+                if base["text"] not in _ENCIRCLED:
+                    continue
+                base["text"] = _ENCIRCLED[base["text"]]
+            else:
+                base["text"] = unicodedata.normalize("NFC", base["text"] + mark)
+            attached.add(i)
+            break
+    if attached:
+        chars[:] = [c for k, c in enumerate(chars) if k not in attached]
+
+
+# ---------------------------------------------------------------------------
 # Unreadable text layer
 # ---------------------------------------------------------------------------
 # Some PDFs (typically older papers, e.g. made by Acrobat Distiller 4) embed
@@ -842,7 +1018,27 @@ _MATH_PI_GLYPHS = {
 }
 # Math names pdfminer's glyph list does not have (MathTime's MTSY / MTMI, TeX's
 # cmsy): "5′-CTAG", "pΔR8.9", and NES consensus patterns ("Φ1-X2-3-Φ2").
-_MATH_GLYPH_NAMES = {"prime": "′", "Phi1": "Φ", "Psi1": "Ψ", "Delta1": "Δ"}
+# Also cmsy's asterisk ("∗∗P < 0.01") and big circle, which the paper draws
+# around a letter for "BP Clonase®" (_attach_floating_accents joins them), and
+# Frontiers' AdvminionSymbols "equals" (not the glyph list's "equal"): "(n = 3)".
+_MATH_GLYPH_NAMES = {
+    "prime": "′", "Phi1": "Φ", "Psi1": "Ψ", "Delta1": "Δ",
+    "asteriskmath": "∗", "circlecopyrt": "◯", "equals": "=",
+}
+
+# TeX's Computer Modern fonts by code, for subsets that carry no glyph names
+# and a ToUnicode map with U+FFFD (or nothing) below 32. Seen in PLOS, Cell
+# Press and eLife papers: "(∗∗P < 0.01)" and "×10−6" in CM_Maths_Symbols (cmsy),
+# "Žemgulytė" and "Cornățeanu" in TeX_CM_Roman (OT1, whose accents
+# _attach_floating_accents puts on their letters).
+_CMSY_CODES = dict(enumerate("−·×∗÷⋄±∓⊕⊖⊗⊘⊙◯∘•≍≡⊆⊇≤≥⪯⪰∼≈⊂⊃≪≫≺≻"))
+_CMMI_CODES = dict(enumerate("ΓΔΘΛΞΠΣΥΦΨΩαβγδϵζηθικλμνξπρστυϕχ"))
+_OT1_CODES = {
+    **dict(enumerate("ΓΔΘΛΞΠΣΥΦΨΩ")),
+    11: "ff", 12: "fi", 13: "fl", 14: "ffi", 15: "ffl", 16: "ı", 17: "ȷ",
+    18: "`", 19: "´", 20: "ˇ", 21: "˘", 22: "¯", 23: "˚", 24: "¸",
+    25: "ß", 26: "æ", 27: "œ", 28: "ø", 29: "Æ", 30: "Œ", 31: "Ø",
+}
 
 # Glyph names that mean something else in one font family; they take
 # precedence over every other rule. Read off context in this corpus: MTSY's
@@ -857,6 +1053,12 @@ _FONT_GLYPH_NAMES = (
     (re.compile(r"AdvBMa1$"), {"C1": "–", "C27": "+"}),
     (re.compile(r"AdvMT_RM$"), {f"C{i}": letter for i, letter in enumerate("ΓΔΘΛΞΠΣΥΦΨΩ")}),
     (_CALIBRI_FONT, {"g415": "ti"}),
+    # AdvP4C4E59's C19 is the acute accent, at its TeX text-font (OT1)
+    # position, not cmsy's ⊇: "Gómez-Orte", "Vukašinović" (Elsevier).
+    (re.compile(r"AdvP4C4E\d+$"), {"C19": "´"}),
+    # A SymbolMT subset naming its glyphs by glyph index: the index is the
+    # Symbol code minus 29 ("g80" is code 109, μ: "Distance (μm)", EMBO).
+    (re.compile(r"SymbolMT$"), {f"g{code - 29}": glyph for code, glyph in _SYMBOL_ENCODING.items() if code > 0x20}),
 )
 
 
@@ -910,7 +1112,22 @@ _UNNAMED_CODE_GLYPHS = (
     (_ADV_SYMBOL_FONT, _SYMBOL_ENCODING),
     # Mac Roman ligatures and apostrophe: "speciﬁed", "ﬂow cytometry", "O’Garra"
     (re.compile(r"Bliss-\w+$"), {213: "’", 222: "fi", 223: "fl"}),
+    # TeX Computer Modern subsets (see _CMSY_CODES).
+    (re.compile(r"(?:TeX_)?CM_Maths_Symbols$"), _CMSY_CODES),
+    (re.compile(r"(?:TeX_)?CM_Maths_Italic$"), _CMMI_CODES),
+    (re.compile(r"(?:TeX_)?CM_Roman(?:_\w+)?$"), _OT1_CODES),
 )
+
+
+def _shifted_like_unicode_map(code_glyphs: dict, unicode_map) -> dict:
+    """*code_glyphs* moved by the offset the font's ToUnicode map shows for
+    its lowercase letters. Cell Press's TeX_CM_Roman subsets put every glyph
+    one code up ("a" at 98), so OT1's caron came out as a breve ("Z̆emgulytė")."""
+    to_unicode = getattr(unicode_map, "cid2unichr", None) or {}
+    shifts = collections.Counter(code - ord(text) for code, text in to_unicode.items()
+                                 if len(text) == 1 and "a" <= text <= "z")
+    shift = shifts.most_common(1)[0][0] if shifts else 0
+    return {code + shift: glyph for code, glyph in code_glyphs.items()} if shift else code_glyphs
 
 
 def _unnamed_code_glyphs(font_name: str) -> dict:
@@ -1036,7 +1253,13 @@ def _install_glyph_name_fallbacks() -> None:
                 glyphs[code] = glyph
         # Overrides the base encoding too: these fonts have no Latin letters
         # or digits, so StandardEncoding's "a" at 97 is wrong.
-        glyphs.update({c: g for c, g in _unnamed_code_glyphs(font_name).items() if c not in names})
+        # A code whose name nothing could read takes it too (TeX's cmsy
+        # program names its asterisk "asteriskmath").
+        unnamed = _unnamed_code_glyphs(font_name)
+        if unnamed and _CM_ROMAN_FONT.match(font_name):
+            unnamed = _shifted_like_unicode_map(unnamed, getattr(font, "unicode_map", None))
+        glyphs.update({c: g for c, g in unnamed.items()
+                       if c not in names or (c not in glyphs and not font.cid2unicode.get(c))})
         font.cid2unicode.update(glyphs)
 
         unicode_map = getattr(font, "unicode_map", None)
@@ -1044,7 +1267,9 @@ def _install_glyph_name_fallbacks() -> None:
             to_unicode = dict(unicode_map.cid2unichr)
             for code, glyph in glyphs.items():
                 text = to_unicode.get(code)
-                if text and len(text) == 1 and "" <= text <= "":
+                # A Private Use character no reader can display, or U+FFFD:
+                # TeX subsets map every code below 32 to it.
+                if text and len(text) == 1 and ("" <= text <= "" or text == "�"):
                     to_unicode[code] = glyph
             unicode_map.cid2unichr = to_unicode
 
@@ -1054,6 +1279,17 @@ def _install_glyph_name_fallbacks() -> None:
 
 
 _install_glyph_name_fallbacks()
+
+
+_UNREADABLE_LINE = re.compile(r"^[ \t]*(?:\(cid:\d+\)[ \t]*)+\n?", re.MULTILINE)
+
+
+def _drop_unreadable_lines(text: str) -> str:
+    """Remove lines made only of (cid:N) glyphs: a badge or logo drawn in a
+    font with no Unicode map ("Check for updates" in MDPI papers), with no
+    text to recover. Run after looks_garbled, which they would otherwise hide
+    from."""
+    return _UNREADABLE_LINE.sub("", text)
 
 
 def looks_garbled(text: str) -> bool:
@@ -1119,7 +1355,7 @@ def convert_pdf_to_txt(input_path: Path, output_dir: Path) -> Tuple[bool, str]:
     garbled = looks_garbled(text)
 
     if total_chars / page_count >= _CHARS_PER_PAGE_THRESHOLD and not garbled:
-        output_path.write_text(text, encoding="utf-8")
+        output_path.write_text(_drop_unreadable_lines(text), encoding="utf-8")
         return True, f"Converted: {output_path}"
 
     ocr_text, error = _ocr_pdf(input_path)

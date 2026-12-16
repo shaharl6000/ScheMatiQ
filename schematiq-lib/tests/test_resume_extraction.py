@@ -163,6 +163,65 @@ def test_is_transient_error(error, expected):
     assert network_resilience.is_transient_error(error) is expected
 
 
+def test_lost_connection_retries_document_past_the_retry_limit(setup, instant_recovery):
+    docs, schema_path, out = setup
+    drops = network_resilience.TRANSIENT_UNIT_RETRIES + 3
+    attempts = {"b": 0}
+
+    def flaky_wifi(paper_title, **kw):
+        if paper_title == "b":
+            attempts["b"] += 1
+            if attempts["b"] <= drops:
+                raise httpx.RemoteProtocolError("Server disconnected without sending a response.")
+        return _rows_for(paper_title)
+
+    builder = _builder(flaky_wifi)
+    _run(builder, docs, schema_path, out, resume=False)
+    assert attempts["b"] == drops + 1
+    assert sorted(r["value"] for r in _out_rows(out)) == ["a", "b", "c"]
+    assert builder.get_skipped_documents_with_reasons() == []
+
+
+def test_slow_request_while_online_still_stops_at_the_retry_limit(instant_recovery):
+    limit = network_resilience.TRANSIENT_UNIT_RETRIES
+    error = httpx.ReadTimeout("slow")
+    assert network_resilience.recover_from_transient_error(error, limit - 1, log=lambda m: None)
+    assert not network_resilience.recover_from_transient_error(error, limit, log=lambda m: None)
+
+
+def test_any_transient_failure_while_offline_has_no_retry_limit(monkeypatch):
+    monkeypatch.setattr(network_resilience, "TRANSIENT_RETRY_PAUSE_SECONDS", 0)
+    monkeypatch.setattr(network_resilience, "_PROBE_INTERVAL_SECONDS", 0)
+    probes = iter([False, False, True])  # offline at the decision, back on the next probe
+    monkeypatch.setattr(network_resilience, "network_available", lambda timeout=5.0: next(probes))
+    error = httpx.ReadTimeout("slow")
+    assert network_resilience.recover_from_transient_error(error, 99, log=lambda m: None)
+
+
+def test_stop_request_ends_the_wait_for_the_network(monkeypatch):
+    monkeypatch.setattr(network_resilience, "_PROBE_INTERVAL_SECONDS", 0)
+    monkeypatch.setattr(network_resilience, "network_available", lambda timeout=5.0: False)
+    stops = iter([False, False, True])
+    assert not network_resilience.recover_from_transient_error(
+        httpx.ConnectError("down"), 0, should_stop=lambda: next(stops), log=lambda m: None,
+    )
+
+
+@pytest.mark.parametrize(
+    "error, expected",
+    [
+        (httpx.ConnectError("no route"), True),
+        (httpx.ReadError("reset"), True),
+        (httpx.RemoteProtocolError("Server disconnected"), True),
+        (RuntimeError("[Errno 11001] getaddrinfo failed"), True),
+        (httpx.ReadTimeout("slow"), False),
+        (ValueError("could not parse JSON"), False),
+    ],
+)
+def test_is_connection_lost(error, expected):
+    assert network_resilience.is_connection_lost(error) is expected
+
+
 def test_transient_cause_chain_is_detected():
     try:
         try:

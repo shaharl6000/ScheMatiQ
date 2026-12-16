@@ -30,6 +30,17 @@ from .llm_cache import LLMCache
 from ..config.constants import DEFAULT_MAX_NEW_TOKENS, DEFAULT_MAX_WORKERS
 
 
+def _paper_figures_dir(source_dir: Path, paper: Path) -> Optional[Path]:
+    """The paper's figures directory, or None for a text-only run.
+
+    ENABLE_FIGURE_EXTRACTION=false (the backend's Docling switch) also keeps
+    figures already on disk and uploaded images out of extraction.
+    """
+    if os.environ.get("ENABLE_FIGURE_EXTRACTION", "true").strip().lower() not in {"1", "true", "yes"}:
+        return None
+    return source_dir / "figures" / paper.stem
+
+
 # Type alias for the should_stop callback
 ShouldStopCallback = Callable[[], bool]
 
@@ -643,7 +654,7 @@ class TableBuilder:
                     retrieval_k=retrieval_k,
                     known_units=paper_known_units,
                     unit_targets=paper_unit_targets,
-                    figures_dir=source_dir / "figures" / paper.stem,
+                    figures_dir=_paper_figures_dir(source_dir, paper),
                     feedback=feedback,
                 )
             except Exception as e:

@@ -6,9 +6,9 @@ used to repeat hours of work. Each successful conversion is stored under a key
 derived from the file's bytes, its name and the figure settings, and a later
 upload of the same file restores the result instead of converting again.
 
-Enabled for local runs (``backend/conversion_cache/``); off on Railway. Set
-``DOCUMENT_CONVERSION_CACHE_DIR`` to choose another location, or to an empty
-string to disable it.
+Off by default: every upload is converted again, so each run reads text from
+the current conversion code. Set ``DOCUMENT_CONVERSION_CACHE_DIR`` to a
+directory (e.g. ``backend/conversion_cache``) to turn the cache back on.
 """
 
 from __future__ import annotations
@@ -35,12 +35,8 @@ _CACHE_VERSION = "7"
 
 
 def _resolve_cache_dir() -> Optional[Path]:
-    configured = os.environ.get("DOCUMENT_CONVERSION_CACHE_DIR")
-    if configured is not None:
-        return Path(configured) if configured.strip() else None
-    if os.environ.get("RAILWAY_ENVIRONMENT"):
-        return None
-    return Path(__file__).resolve().parents[2] / "conversion_cache"
+    configured = (os.environ.get("DOCUMENT_CONVERSION_CACHE_DIR") or "").strip()
+    return Path(configured) if configured else None
 
 
 CACHE_DIR = _resolve_cache_dir()

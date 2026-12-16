@@ -553,7 +553,7 @@ class ReextractionService(WebSocketBroadcasterMixin):
         schematiq_config_file = schematiq_session_dir / "schematiq_config.json"
         if schematiq_config_file.exists():
             try:
-                with open(schematiq_config_file) as f:
+                with open(schematiq_config_file, "r", encoding="utf-8") as f:
                     schematiq_config = json.load(f)
                 config_docs_path = schematiq_config.get("docs_path", [])
                 if isinstance(config_docs_path, str):
@@ -655,7 +655,7 @@ class ReextractionService(WebSocketBroadcasterMixin):
         total_rows = 0
 
         for data_file in data_files:
-            with open(data_file, 'r') as f:
+            with open(data_file, "r", encoding="utf-8") as f:
                 for line in f:
                     if line.strip():
                         total_rows += 1
@@ -826,7 +826,7 @@ class ReextractionService(WebSocketBroadcasterMixin):
                 row_paper_mapping = {}
                 for df in data_files:
                     if df.exists():
-                        with open(df, 'r') as f:
+                        with open(df, "r", encoding="utf-8") as f:
                             row_idx = 0
                             for line in f:
                                 if line.strip():
@@ -885,7 +885,7 @@ class ReextractionService(WebSocketBroadcasterMixin):
 
         # Read all rows
         rows = []
-        with open(data_file, 'r') as f:
+        with open(data_file, "r", encoding="utf-8") as f:
             for line in f:
                 if line.strip():
                     rows.append(json.loads(line))
@@ -1164,7 +1164,7 @@ class ReextractionService(WebSocketBroadcasterMixin):
         seen_any = False
         for df in data_files:
             try:
-                with open(df, "r") as handle:
+                with open(df, "r", encoding="utf-8") as handle:
                     for line in handle:
                         if not line.strip():
                             continue
@@ -1547,7 +1547,7 @@ class ReextractionService(WebSocketBroadcasterMixin):
             # Strategy 1: Check _metadata.observation_unit in raw ScheMatiQ pipeline output
             for data_file in [schematiq_dir / "extracted_data.jsonl", data_dir / "data.jsonl"]:
                 if data_file.exists():
-                    with open(data_file) as f:
+                    with open(data_file, "r", encoding="utf-8") as f:
                         for line in f:
                             if line.strip():
                                 row = json.loads(line)
@@ -1562,7 +1562,7 @@ class ReextractionService(WebSocketBroadcasterMixin):
             if not inferred_unit_name:
                 data_jsonl = data_dir / "data.jsonl"
                 if data_jsonl.exists():
-                    with open(data_jsonl) as f:
+                    with open(data_jsonl, "r", encoding="utf-8") as f:
                         for line in f:
                             if line.strip():
                                 row = json.loads(line)
@@ -1673,7 +1673,7 @@ class ReextractionService(WebSocketBroadcasterMixin):
 
         for df in reextract_data_files:
             try:
-                with open(df, "r") as f:
+                with open(df, "r", encoding="utf-8") as f:
                     for line in f:
                         if line.strip():
                             try:
@@ -1870,7 +1870,7 @@ class ReextractionService(WebSocketBroadcasterMixin):
 
             # Save schema file
             schema_file = session_dir / f"reextract_schema_{operation_id}.json"
-            with open(schema_file, 'w') as f:
+            with open(schema_file, "w", encoding="utf-8") as f:
                 json.dump(schema_data, f, indent=2)
 
             # Setup LLM and retriever (use cached retriever for performance)
@@ -2344,7 +2344,7 @@ class ReextractionService(WebSocketBroadcasterMixin):
         from app.services.data_utils import row_dedup_key
 
         extracted_by_key: Dict[tuple, Dict[str, Any]] = {}
-        with open(extraction_file, 'r') as f:
+        with open(extraction_file, "r", encoding="utf-8") as f:
             for line in f:
                 if not line.strip():
                     continue
@@ -2437,7 +2437,7 @@ class ReextractionService(WebSocketBroadcasterMixin):
             existing_rows: List[Dict[str, Any]] = []
             if schematiq_extracted_file.exists():
                 existing_rows = []
-                with open(schematiq_extracted_file, "r") as f:
+                with open(schematiq_extracted_file, "r", encoding="utf-8") as f:
                     for line in f:
                         if line.strip():
                             existing_rows.append(json.loads(line))
@@ -2531,7 +2531,7 @@ class ReextractionService(WebSocketBroadcasterMixin):
 
             updated_rows = []
             rows_updated = 0
-            with open(data_file, 'r') as f:
+            with open(data_file, "r", encoding="utf-8") as f:
                 for line in f:
                     if not line.strip():
                         continue
@@ -2789,7 +2789,7 @@ class ReextractionService(WebSocketBroadcasterMixin):
             try:
                 user_config_file = data_session_dir / "user_llm_config.json"
                 if user_config_file.exists():
-                    with open(user_config_file) as f:
+                    with open(user_config_file, "r", encoding="utf-8") as f:
                         user_config = json.load(f)
                     logger.debug(
                         f"Using LLM config from user_llm_config.json: "
@@ -2807,7 +2807,7 @@ class ReextractionService(WebSocketBroadcasterMixin):
         try:
             schematiq_config_file = schematiq_session_dir / "schematiq_config.json"
             if schematiq_config_file.exists():
-                with open(schematiq_config_file) as f:
+                with open(schematiq_config_file, "r", encoding="utf-8") as f:
                     schematiq_config = json.load(f)
                 backend_config = schematiq_config.get("value_extraction_backend") or schematiq_config.get("schema_creation_backend")
                 if backend_config:
@@ -2838,7 +2838,7 @@ class ReextractionService(WebSocketBroadcasterMixin):
         try:
             parsed_schema_file = data_session_dir / "parsed_schema.json"
             if parsed_schema_file.exists():
-                with open(parsed_schema_file) as f:
+                with open(parsed_schema_file, "r", encoding="utf-8") as f:
                     parsed_schema = json.load(f)
                 if "llm_configuration" in parsed_schema:
                     llm_config = parsed_schema["llm_configuration"]
@@ -2855,7 +2855,7 @@ class ReextractionService(WebSocketBroadcasterMixin):
         try:
             legacy_schematiq_config_file = data_session_dir / "schematiq_config.json"
             if legacy_schematiq_config_file.exists():
-                with open(legacy_schematiq_config_file) as f:
+                with open(legacy_schematiq_config_file, "r", encoding="utf-8") as f:
                     schematiq_config = json.load(f)
                 backend_config = schematiq_config.get("value_extraction_backend") or schematiq_config.get("schema_creation_backend")
                 if backend_config:
@@ -3069,7 +3069,7 @@ class ReextractionService(WebSocketBroadcasterMixin):
         # Build a mapping from paper name to rows for missing papers
         missing_paper_to_rows: Dict[str, List[str]] = {}
         for data_file in precheck_data_files:
-            with open(data_file, 'r') as f:
+            with open(data_file, "r", encoding="utf-8") as f:
                 row_idx = 0
                 for line in f:
                     if line.strip():

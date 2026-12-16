@@ -5,6 +5,7 @@ import difflib
 import json
 import logging
 import mimetypes
+import os
 import re
 from collections import Counter
 import threading
@@ -158,6 +159,30 @@ ENABLE_CONTROLLED_GENERATION = True
 # backend/app/models/figures.py.
 ENABLE_FIGURE_VISION_CONTEXT = True
 
+# Experiment switch: extract from the figure images alone, without the
+# document's text. Unset or "0" keeps the normal behavior. "1" sends only the
+# images, each with its figure_id and "Figure N" label but no caption;
+# "captions" also keeps each figure's caption. A document with no figure images
+# is skipped. Read once at import, so set it before starting the backend.
+FIGURES_ONLY_MODE = os.environ.get("SCHEMATIQ_FIGURES_ONLY", "").strip().lower()
+if FIGURES_ONLY_MODE in {"", "0", "false", "no"}:
+    FIGURES_ONLY_MODE = ""
+elif FIGURES_ONLY_MODE != "captions":
+    FIGURES_ONLY_MODE = "images"
+FIGURES_ONLY_SKIP_REASON = "Figures-only mode: document has no figure images"
+
+
+def _figures_only_placeholder(paper_title: str) -> str:
+    """Stand-in for the document text in figures-only mode.
+
+    The title keeps LLMCache keys (built from the text) distinct per document.
+    """
+    return (
+        f"[The text of the document \"{paper_title}\" is withheld. Read every answer "
+        "from the attached figure images only, and cite the figure as the source.]"
+    )
+
+
 # Every image pdffigures2 renders is a PNG today (figure_extraction_service.py
 # invokes it with "-f", "png"); mimetypes is consulted first so a differently
 # -rendered file (a future format change, a manually placed image) is still
@@ -181,7 +206,7 @@ def _build_figure_label(fig: Dict[str, Any]) -> str:
     prefix = " ".join(
         part for part in (fig.get("figure_label"), fig.get("origin_name")) if part
     ).strip()
-    caption = (fig.get("caption") or "").strip()
+    caption = "" if FIGURES_ONLY_MODE == "images" else (fig.get("caption") or "").strip()
     if prefix and caption:
         label = f"{prefix}: {caption}"
     else:
@@ -2502,6 +2527,16 @@ class PaperProcessor:
         # identify_observation_units searches paper_text alone. Per-unit
         # extraction calls below reuse this same load via _generate().
         self._load_document_figures(figures_dir)
+
+        if FIGURES_ONLY_MODE:
+            if not self._active_figure_images:
+                print(f"  ⏭️ Figures-only mode: no figure images for {paper_title}, skipping document")
+                return ExtractionResult(rows=[], skip_reason=FIGURES_ONLY_SKIP_REASON)
+            print(
+                f"  🖼️ Figures-only mode ({FIGURES_ONLY_MODE}): text withheld, "
+                f"{len(self._active_figure_images)} figure image(s) for {paper_title}"
+            )
+            paper_text = _figures_only_placeholder(paper_title)
 
         if known_units is not None:
             if not known_units:
