@@ -75,6 +75,36 @@ def _max_units_from_env() -> Optional[int]:
             "Ignoring invalid SCHEMATIQ_MAX_UNITS_PER_DOC=%r (use an integer >= 1)", raw
         )
         return None
+
+
+def _resolve_max_units(
+    processor: Any,
+    observation_unit: Optional[ObservationUnit],
+) -> int:
+    """Resolve effective per-document observation-unit cap.
+
+    Priority:
+    1. Explicit ``max_units_per_document`` on the PaperProcessor instance
+    2. ``observation_unit.max_units_per_document`` from the schema
+    3. ``SCHEMATIQ_MAX_UNITS_PER_DOC`` environment variable
+    4. ``DEFAULT_MAX_UNITS_PER_DOCUMENT`` (15)
+    """
+    override = getattr(processor, "max_units_per_document", None)
+    if isinstance(override, int) and not isinstance(override, bool):
+        return _validate_max_units(override)
+    schema_cap = getattr(observation_unit, "max_units_per_document", None)
+    if schema_cap is not None and not isinstance(schema_cap, bool):
+        try:
+            return _validate_max_units(int(schema_cap))
+        except (TypeError, ValueError):
+            logger.warning(
+                "Ignoring invalid observation_unit.max_units_per_document=%r",
+                schema_cap,
+            )
+    env_cap = _max_units_from_env()
+    if env_cap is not None:
+        return env_cap
+    return DEFAULT_MAX_UNITS_PER_DOCUMENT
 from schematiq.core.schema import (
     Schema,
     Column,
@@ -1950,29 +1980,8 @@ class PaperProcessor:
         return deduped
 
     def _resolve_max_units(self, observation_unit: Optional[ObservationUnit]) -> int:
-        """Resolve effective per-document observation-unit cap.
-
-        Priority:
-        1. Explicit ``max_units_per_document`` on this PaperProcessor
-        2. ``observation_unit.max_units_per_document`` from the schema
-        3. ``SCHEMATIQ_MAX_UNITS_PER_DOC`` environment variable
-        4. ``DEFAULT_MAX_UNITS_PER_DOCUMENT`` (15)
-        """
-        if self.max_units_per_document is not None:
-            return self.max_units_per_document
-        schema_cap = getattr(observation_unit, "max_units_per_document", None)
-        if schema_cap is not None:
-            try:
-                return _validate_max_units(int(schema_cap))
-            except (TypeError, ValueError):
-                logger.warning(
-                    "Ignoring invalid observation_unit.max_units_per_document=%r",
-                    schema_cap,
-                )
-        env_cap = _max_units_from_env()
-        if env_cap is not None:
-            return env_cap
-        return DEFAULT_MAX_UNITS_PER_DOCUMENT
+        """Resolve effective per-document observation-unit cap."""
+        return _resolve_max_units(self, observation_unit)
 
     def _attempt_unit_identification(
         self,
@@ -2109,7 +2118,7 @@ class PaperProcessor:
             - skip_reason: when *units* is empty, a human-readable explanation (often the LLM's
               ``notes`` field); ``None`` when units is non-empty.
         """
-        max_units = self._resolve_max_units(observation_unit)
+        max_units = _resolve_max_units(self, observation_unit)
         last_error = None
         last_format = None
 
