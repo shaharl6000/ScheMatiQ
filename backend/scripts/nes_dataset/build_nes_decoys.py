@@ -27,8 +27,8 @@ Two ways this would leak the label, both handled here, both invisible in the fin
   deployment you hold a sequence and nothing else, so a model that needs them cannot be run on a
   proteome at all.
 
-Grouping. Decoys inherit cluster_id and split_group from their protein, so a decoy can never land in a
-different fold from the labelled rows of the same protein or of a homolog.
+Grouping. Decoys inherit cluster_id, split_group and fold from their protein, so a decoy can never land in
+a different fold from the labelled rows of the same protein or of a homolog.
 
 The evaluation set is separate and needs no negative proteins: it is every window of every held-out
 protein, with is_true_nes marking the annotated one. Score them all and ask where the real NES ranks.
@@ -198,7 +198,7 @@ def check_symmetry(df: pd.DataFrame, tol: float = 0.02) -> list[tuple[str, float
     if not len(real) or not len(dec):
         return []
     skip = {"Organism", "label", "uniprot_accession", "protein_sequence", "nes_peptide", "group_id",
-            "use_for_training", "cluster_id", "split_group", "is_decoy", "decoy_evidence",
+            "use_for_training", "cluster_id", "split_group", "fold", "is_decoy", "decoy_evidence",
             "phi_pattern"}
     out = []
     for c in df.columns:
@@ -360,6 +360,7 @@ def make_decoys(table: pd.DataFrame, accs: set[str], tiers: dict[str, str], args
                 "group_id": p.get("group_id", acc),
                 "cluster_id": p.get("cluster_id", ""),
                 "split_group": p.get("split_group", ""),
+                "fold": p.get("fold", ""),
             })
     return pd.DataFrame(out)
 
@@ -397,6 +398,7 @@ def eval_windows(table: pd.DataFrame, accs: set[str], step: int, width: int) -> 
                 "group_id": p.get("group_id", acc),
                 "cluster_id": p.get("cluster_id", ""),
                 "split_group": p.get("split_group", ""),
+                "fold": p.get("fold", ""),
             })
     return pd.DataFrame(out)
 
@@ -423,6 +425,12 @@ def main():
                     help="fraction of split groups kept out of training, for the evaluation set")
     ap.add_argument("--eval-width", type=int, default=15)
     ap.add_argument("--eval-step", type=int, default=1)
+    ap.add_argument("--eval-all", action="store_true",
+                    help="emit the eval windows of EVERY protein, not only the held-out ones, and put "
+                         "every protein in the train table. For fold-wise ranking: each fold's proteins "
+                         "are then scored by a model trained on the other folds (--holdout-frac is "
+                         "ignored, and the two files overlap, so never train on the whole train table "
+                         "and score these windows)")
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
 
@@ -470,14 +478,18 @@ def main():
 
     # Hold out whole split groups, so a held-out protein shares no fold with its homologs.
     groups = sorted({g for g in table[table.uniprot_accession.isin(accs)].split_group if g})
-    n_hold = int(round(len(groups) * args.holdout_frac))
+    n_hold = 0 if args.eval_all else int(round(len(groups) * args.holdout_frac))
     held = set(rng.permutation(groups)[:n_hold].tolist())
     acc_group = table[table.uniprot_accession.isin(accs)].drop_duplicates("uniprot_accession") \
         .set_index("uniprot_accession").split_group.to_dict()
     train_accs = {a for a in accs if acc_group.get(a) not in held}
     held_accs = accs - train_accs
-    print(f"split groups: {len(groups)}, held out {len(held)} "
-          f"({len(train_accs)} proteins for training, {len(held_accs)} for evaluation)")
+    if args.eval_all:
+        print(f"split groups: {len(groups)}, --eval-all: no protein held out; all {len(accs)} go to both "
+              f"files, to be split by fold at evaluation time")
+    else:
+        print(f"split groups: {len(groups)}, held out {len(held)} "
+              f"({len(train_accs)} proteins for training, {len(held_accs)} for evaluation)")
 
     decoys = make_decoys(table, train_accs, tiers, args, rng)
     real = table[(table.use_for_training == "True") & (~table.split_group.isin(held))].copy()
@@ -495,7 +507,7 @@ def main():
     train_path = f"{args.out_prefix}_train.csv"
     train.to_csv(train_path, index=False, encoding="utf-8-sig")
 
-    ev = eval_windows(table, held_accs, args.eval_step, args.eval_width)
+    ev = eval_windows(table, accs if args.eval_all else held_accs, args.eval_step, args.eval_width)
     if len(ev):
         ev = pd.concat([ev, sequence_features(ev)], axis=1)
     eval_path = f"{args.out_prefix}_eval_windows.csv"

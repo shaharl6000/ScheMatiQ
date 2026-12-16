@@ -273,6 +273,69 @@ def test_split_groups_join_similar_nes_peptides_of_different_proteins():
     assert res["split_group"].nunique() == 1
 
 
+FILLER_A = "MKVLEDTWQRSNACFGHIYPMKVLEDTWQRSNACFGHIYP"
+FILLER_B = "GGSGGSGGSTTTPPPAAAEEEKKKDDDNNNQQQRRRHHH"
+SHARED = "ACDEFGHIKLMNPQRSTVWY"          # 20 residues, high entropy
+
+
+def test_split_groups_join_proteins_sharing_a_long_near_identical_stretch():
+    """The fourth rule: PBX1 and its fly ortholog got singleton clusters and straddled the split."""
+    res = pd.DataFrame({
+        "group_id": ["P1", "P2"], "cluster_id": ["P1", "P2"],
+        "uniprot_accession": ["P1", "P2"],
+        "protein_sequence": [FILLER_A + SHARED + FILLER_A, FILLER_B + SHARED + FILLER_B],
+        "nes_peptide": ["LQLPPLERLTL", "MKKASEMWGV"],   # under the 70% peptide rule
+    })
+    bnp.add_split_groups(res)
+    assert res["split_group"].nunique() == 1, "an ortholog pair must not straddle the split"
+
+
+def test_that_rule_can_be_switched_off_to_reproduce_an_older_table():
+    res = pd.DataFrame({
+        "group_id": ["P1", "P2"], "cluster_id": ["P1", "P2"],
+        "uniprot_accession": ["P1", "P2"],
+        "protein_sequence": [FILLER_A + SHARED + FILLER_A, FILLER_B + SHARED + FILLER_B],
+        "nes_peptide": ["LQLPPLERLTL", "MKKASEMWGV"],
+    })
+    bnp.add_split_groups(res, local_window=0)
+    assert res["split_group"].nunique() == 2
+
+
+def test_unrelated_proteins_are_not_joined_by_the_fourth_rule():
+    res = pd.DataFrame({
+        "group_id": ["P1", "P2"], "cluster_id": ["P1", "P2"],
+        "uniprot_accession": ["P1", "P2"],
+        "protein_sequence": [FILLER_A + SHARED, FILLER_B + "WYVTSRQPNMLKIHGFEDCA"],
+        "nes_peptide": ["LQLPPLERLTL", "MKKASEMWGV"],
+    })
+    bnp.add_split_groups(res)
+    assert res["split_group"].nunique() == 2
+
+
+def test_a_shared_his_tag_does_not_merge_two_split_groups():
+    """Expression tags match everywhere; merging on them would collapse unrelated families."""
+    tag = "HHHHHHHHHHHHHHHHHHHH"
+    res = pd.DataFrame({
+        "group_id": ["P1", "P2"], "cluster_id": ["P1", "P2"],
+        "uniprot_accession": ["P1", "P2"],
+        "protein_sequence": [FILLER_A + tag + FILLER_A, FILLER_B + tag + FILLER_B],
+        "nes_peptide": ["LQLPPLERLTL", "MKKASEMWGV"],
+    })
+    bnp.add_split_groups(res)
+    assert res["split_group"].nunique() == 2
+
+
+def test_the_fourth_rule_joins_every_row_of_both_proteins():
+    res = pd.DataFrame({
+        "group_id": ["P1", "P1", "P2"], "cluster_id": ["P1", "P1", "P2"],
+        "uniprot_accession": ["P1", "P1", "P2"],
+        "protein_sequence": [FILLER_A + SHARED + FILLER_A] * 2 + [FILLER_B + SHARED + FILLER_B],
+        "nes_peptide": ["LQLPPLERLTL", "VVEEMWRTLA", "MKKASEMWGV"],
+    })
+    bnp.add_split_groups(res)
+    assert res["split_group"].nunique() == 1
+
+
 def _split_table(n_groups=40, seed=0):
     rows = []
     for k in range(n_groups):
@@ -285,26 +348,34 @@ def _split_table(n_groups=40, seed=0):
     return pd.DataFrame(rows)
 
 
-def test_assign_split_keeps_each_group_on_one_side():
+def test_assign_folds_keeps_each_group_in_one_fold():
     res = _split_table()
-    bnp.assign_split(res, 0.2, seed=1)
-    assert set(res["split"]) == {"train", "test"}
-    assert (res.groupby("split_group")["split"].nunique() == 1).all()
+    bnp.assign_folds(res, 5, seed=1)
+    assert sorted(res["fold"].unique()) == [0, 1, 2, 3, 4]
+    assert (res.groupby("split_group")["fold"].nunique() == 1).all()
 
 
-def test_assign_split_holds_out_about_test_frac_with_the_same_label_share():
+def test_assign_folds_balances_rows_and_label_share():
     res = _split_table(n_groups=200)
-    bnp.assign_split(res, 0.2, seed=3)
+    bnp.assign_folds(res, 5, seed=3)
     t = res[res["use_for_training"]]
-    test = t[t["split"] == "test"]
-    assert abs(len(test) / len(t) - 0.2) < 0.03
-    assert abs((test.label == "1").mean() - (t.label == "1").mean()) < 0.05
+    sizes = t.groupby("fold").size()
+    assert sizes.max() - sizes.min() <= 0.15 * sizes.mean()
+    share = t.groupby("fold").apply(lambda g: (g.label == "1").mean())
+    assert share.max() - share.min() < 0.1
 
 
-def test_assign_split_is_fixed_by_the_seed():
+def test_split_is_fold_zero():
+    res = _split_table()
+    bnp.assign_folds(res, 5, seed=2)
+    assert set(res.loc[res["fold"] == 0, "split"]) == {"test"}
+    assert set(res.loc[res["fold"] != 0, "split"]) == {"train"}
+
+
+def test_assign_folds_is_fixed_by_the_seed():
     a, b, c = _split_table(), _split_table(), _split_table()
-    bnp.assign_split(a, 0.2, seed=7)
-    bnp.assign_split(b, 0.2, seed=7)
-    bnp.assign_split(c, 0.2, seed=8)
-    assert a["split"].tolist() == b["split"].tolist()
-    assert a["split"].tolist() != c["split"].tolist()
+    bnp.assign_folds(a, 5, seed=7)
+    bnp.assign_folds(b, 5, seed=7)
+    bnp.assign_folds(c, 5, seed=8)
+    assert a["fold"].tolist() == b["fold"].tolist()
+    assert a["fold"].tolist() != c["fold"].tolist()

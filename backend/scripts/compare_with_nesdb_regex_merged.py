@@ -1596,6 +1596,43 @@ def main(argv=None):
                             else "peptide not in the paper text, no extracted figures"
                 signal_rows.append([doc, pmid, entry["nes_id"], entry.get("name", ""), signal_text(s), status,
                                     ", ".join(by_rows), reason, location_check])
+    # Per column, counted over NESdb like the per-signal recall: every (paper, NES) pair NESdb cites the paper for -
+    # the CSV's papers plus --docs-dir's, so a paper with no rows counts as missed - for which NESdb has a value
+    # in the column's field. A pair is recovered when a row of that paper scored against that NES recovered it.
+    # Mutation columns count mutations, as in the precision/recall table. NESdb lists an NES's mutations from all
+    # its papers together, so they are counted once per distinct NES cited for an uploaded paper: NESdb's mutations
+    # against those all rows scored against that NES give, pooled. paper_col_extra holds the mutations given that
+    # NESdb does not list (for precision on the same footing).
+    paper_col_hits, paper_col_extra = {}, {}
+    cited_entries = {}
+    for pmid in papers:
+        for entry in by_pmid.get(pmid, []):
+            cited_entries.setdefault(entry["nes_id"], entry)
+    for col, field in mapping.items():
+        got = total = extra = 0
+        if field in ("mutations", "mutations_export", "mutations_crm1"):
+            for nes_id, entry in cited_entries.items():
+                truth, res = COMPARATORS[field]("", entry, args)
+                if res is None:
+                    continue  # NESdb has nothing to recover for this field
+                expected, given = mutation_set(truth), set()
+                for i, best in enumerate(row_results):
+                    if best and best[1]["nes_id"] == nes_id and best[2][col][1] in (True, False):
+                        given |= mutation_set(rows[i][col])
+                total += len(expected)
+                got += len(given & expected)
+                extra += len(given - expected)
+            paper_col_hits[col], paper_col_extra[col] = (got, total), extra
+            continue
+        for pmid in papers:
+            for entry in by_pmid.get(pmid, []):
+                if COMPARATORS[field]("", entry, args)[1] is None:
+                    continue  # NESdb has nothing to recover for this field
+                total += 1
+                got += any(row_results[i] and row_results[i][1] is entry and row_results[i][2][col][1] is True
+                           and counted(col, rows[i][col]) for i in rows_by_pmid[pmid])
+        paper_col_hits[col], paper_col_extra[col] = (got, total), None
+
     with (out_dir / f"{stem}_per_signal.csv").open("w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
         w.writerow(["Document", "PMID", "NES ID", "Name", "NESdb Signal", "Status", "CSV Rows", "Why not by sequence",
@@ -1747,6 +1784,15 @@ def main(argv=None):
         summary.append(["Recovered per column, per NES", col,
                         f"{col_got}/{col_n}" + (f" ({col_got / col_n:.0%})" if col_n else ""),
                         "an NES counts once: recovered if any of its rows recovered it"])
+        p_got, p_n = paper_col_hits.get(col, (0, 0))
+        summary.append(["Recovered per column, per NESdb NES per paper", col,
+                        f"{p_got}/{p_n}" + (f" ({p_got / p_n:.0%})" if p_n else ""),
+                        "every NES NESdb cites an uploaded paper for (papers with no rows included) with a value "
+                        "in this field; recovered if a row of that paper about that NES recovered it"
+                        + ("; counted per mutation, once per distinct NES" if paper_col_extra.get(col) is not None else "")])
+        if paper_col_extra.get(col) is not None:
+            summary.append(["Mutations given that NESdb does not list, per NESdb NES per paper", col,
+                            str(paper_col_extra[col]), "for precision on the same pairs: TRUE / (TRUE + this)"])
         summary.append(["Recovered per column, per row", col, f"{hits}/{total}" + (f" ({hits / total:.0%})" if total else ""),
                         f"NESdb field: {mapping[col]}" + ("; from UniProt, not the paper - not in totals" if external else "")])
     if nes_rates:

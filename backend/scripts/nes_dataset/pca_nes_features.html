@@ -1,0 +1,502 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NES predictor table - principal components</title>
+<style>
+  .viz-root {
+    color-scheme: light;
+    --surface-0: #f7f7f7; --surface-1: #ffffff; --border: #e0e0e0; --grid: #ededed;
+    --text-primary: #191919; --text-secondary: #666666;
+    --series-1: #257de0; --series-2: #f47230;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) .viz-root {
+      color-scheme: dark;
+      --surface-0: #111111; --surface-1: #191919; --border: #383838; --grid: #333333;
+      --text-primary: #efefef; --text-secondary: #9c9c9c;
+      --series-1: #338ced; --series-2: #e76624;
+    }
+  }
+  :root[data-theme="dark"] .viz-root {
+    color-scheme: dark;
+    --surface-0: #111111; --surface-1: #191919; --border: #383838; --grid: #333333;
+    --text-primary: #efefef; --text-secondary: #9c9c9c;
+    --series-1: #338ced; --series-2: #e76624;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--surface-0); }
+  .viz-root {
+    background: var(--surface-0); color: var(--text-primary);
+    font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    padding: 28px 24px 56px; max-width: 1240px; margin: 0 auto;
+  }
+  h1 { font-size: 21px; font-weight: 600; margin: 0 0 4px; letter-spacing: -0.01em; }
+  .sub { color: var(--text-secondary); font-size: 13px; margin: 0 0 18px; max-width: 86ch; }
+  .controls { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center;
+    padding: 10px 12px; margin-bottom: 12px; background: var(--surface-1);
+    border: 1px solid var(--border); border-radius: 10px; }
+  .controls label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px;
+    color: var(--text-primary); cursor: pointer; white-space: nowrap; }
+  .controls .sep { width: 1px; align-self: stretch; background: var(--border); }
+  .cap { color: var(--text-secondary); font-size: 12px; text-transform: uppercase;
+    letter-spacing: 0.06em; }
+  button { font: inherit; font-size: 13px; color: var(--text-primary); background: var(--surface-1);
+    border: 1px solid var(--border); border-radius: 7px; padding: 4px 10px; cursor: pointer; }
+  button:hover { border-color: var(--text-secondary); }
+  button[aria-pressed="true"] { border-color: var(--text-primary); font-weight: 600; }
+  .cols { display: grid; grid-template-columns: minmax(0, 1fr) 272px; gap: 18px; align-items: start; }
+  @media (max-width: 900px) { .cols { grid-template-columns: minmax(0, 1fr); } }
+  .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px;
+    padding: 14px 16px 10px; }
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; margin: 0 0 4px 4px; font-size: 13px; }
+  .legend span { display: inline-flex; align-items: center; gap: 7px; color: var(--text-primary);
+    white-space: nowrap; }
+  #plot { display: block; width: 100%; height: auto; overflow: visible; cursor: grab;
+    touch-action: none; }
+  #plot.drag { cursor: grabbing; }
+  .legend svg, #tip svg { display: inline-block; flex: 0 0 auto; }
+  .ax { fill: var(--text-secondary); font-size: 11px; }
+  .axt { fill: var(--text-secondary); font-size: 12px; }
+  .box { stroke: var(--grid); fill: none; }
+  .pt { stroke: var(--surface-1); stroke-width: 1.2; }
+  .pt:hover { stroke: var(--text-primary); stroke-width: 2; }
+  h2 { font-size: 13px; font-weight: 600; margin: 0 0 8px; text-transform: uppercase;
+    letter-spacing: 0.06em; color: var(--text-secondary); }
+  .kv { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0;
+    border-bottom: 1px solid var(--grid); font-size: 13px; }
+  .kv b { font-weight: 600; font-variant-numeric: tabular-nums; }
+  .kv span:first-child { color: var(--text-secondary); }
+  .note { font-size: 12px; color: var(--text-secondary); margin: 10px 0 0; }
+  .load { font-size: 12px; color: var(--text-primary); margin: 2px 0 10px; }
+  .load div { display: flex; justify-content: space-between; gap: 10px; padding: 2px 0; }
+  .load code { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 11.5px; }
+  .load i { color: var(--text-secondary); font-style: normal; font-variant-numeric: tabular-nums; }
+  #tip { position: fixed; pointer-events: none; opacity: 0; transition: opacity .08s;
+    background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border);
+    border-radius: 9px; padding: 9px 11px; font-size: 12.5px; max-width: 330px;
+    box-shadow: 0 6px 20px rgba(0,0,0,.16); z-index: 9; }
+  #tip .ti { font-weight: 600; margin-bottom: 4px; display: flex; align-items: center; gap: 7px; }
+  #tip .tr { display: flex; gap: 8px; }
+  #tip .tr span:first-child { color: var(--text-secondary); min-width: 74px; }
+  #tip code { font-family: ui-monospace, Consolas, monospace; word-break: break-all; }
+  table { border-collapse: collapse; width: max-content; min-width: 100%;
+    font-size: 12.5px; margin-top: 10px; }
+  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--grid);
+    white-space: nowrap; }
+  th { color: var(--text-secondary); font-weight: 600; position: sticky; top: 0;
+    background: var(--surface-1); }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .scroll { max-height: 440px; overflow: auto; border: 1px solid var(--border); border-radius: 10px;
+    background: var(--surface-1); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="viz-root">
+  <h1>NES predictor table &mdash; what the features see</h1>
+  <p class="sub" id="sub"></p>
+
+  <div class="controls">
+    <span class="cap">Features</span>
+    <span id="panelsel"></span>
+    <span class="sep"></span>
+    <label><input type="checkbox" id="fTrain" checked> training rows</label>
+    <label><input type="checkbox" id="fTest" checked> held-out test rows</label>
+    <label><input type="checkbox" id="fZoom" checked> zoom to the middle 98%</label>
+    <span class="sep"></span>
+    <span class="cap">Colour by</span>
+    <label><input type="radio" name="colour" value="label" checked> the label</label>
+    <label><input type="radio" name="colour" value="km"> k-means, label-blind</label>
+  </div>
+  <div class="controls">
+    <span class="cap">View</span>
+    <button data-view="3d" aria-pressed="true">3-D, drag to turn</button>
+    <button data-view="12">PC1 &middot; PC2</button>
+    <button data-view="13">PC1 &middot; PC3</button>
+    <button data-view="32">PC3 &middot; PC2</button>
+    <button id="spin" aria-pressed="false">spin</button>
+    <span class="sep"></span>
+    <label><input type="checkbox" id="fDepth" checked> depth shading</label>
+    <span class="sep"></span>
+    <button id="theme">dark / light</button>
+    <button id="tableBtn">table view</button>
+  </div>
+
+  <div class="cols">
+    <div class="card">
+      <div class="legend" id="legend"></div>
+      <svg id="plot" viewBox="0 0 820 660" role="img"
+        aria-label="Three-component principal component cloud, rotatable"></svg>
+    </div>
+
+    <div>
+      <div class="card">
+        <h2>This projection</h2>
+        <div id="stats"></div>
+        <p class="note" id="statnote"></p>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <h2>What pulls each axis</h2>
+        <div class="load" id="loads"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="tableWrap" hidden style="margin-top:18px">
+    <h2>Table view &mdash; the plotted rows</h2>
+    <div class="scroll"><table id="tbl"></table></div>
+  </div>
+  <div id="tip" role="tooltip"></div>
+</div>
+
+<script>
+const DATA = /*__DATA__*/null;
+const S = document.getElementById('plot');
+const NS = 'http://www.w3.org/2000/svg';
+const W = 820, H = 660;
+const BOX = {cx: 420, cy: 278, r: 266};       // the cube the cloud lives in, on screen
+const DEN = {top: 560, h: 74, l: 56, r: 806}; // the PC1 density strip, under the cube
+const DEPTH = 5.0;                            // eye distance in cube radii - a weak perspective
+let FIT = 1;                                  // set each turn so the cube always fits the box
+
+let panel = 0, showTrain = true, showTest = true, zoom = true, depth = true;
+let colourBy = 'label';   // 'label' = what we annotated; 'km' = what k-means found without it
+let yaw = -0.62, pitch = 0.30, spinning = false, spinTimer = null;
+let view = {};        // what the current panel + filters give: indices, ranges, scales
+let nodes = [];       // one SVG element per visible row, reused while turning
+
+const el = (n, a) => { const e = document.createElementNS(NS, n);
+  for (const k in (a || {})) e.setAttribute(k, a[k]); return e; };
+const fmt = v => (Math.round(v * 100) / 100).toFixed(2);
+
+document.getElementById('sub').textContent =
+  DATA.n + ' labelled rows of ' + DATA.table + ', projected onto their first three principal components. '
+  + 'Drag the cloud to turn it; the buttons above look straight down one axis. The projection is '
+  + 'unsupervised — it never sees a label — but it is fitted on every row, test rows included, '
+  + 'so this is a description of the table and not a held-out estimate. Overlap here is the honest '
+  + 'picture: it is what the model has to work with.';
+
+// ---- controls -------------------------------------------------------------
+const psel = document.getElementById('panelsel');
+DATA.panels.forEach((p, i) => {
+  const l = document.createElement('label');
+  l.innerHTML = '<input type="radio" name="panel" value="' + i + '"' + (i === 0 ? ' checked' : '') + '> '
+    + p.name;
+  psel.appendChild(l);
+});
+psel.addEventListener('change', e => { panel = +e.target.value; rebuild(); });
+const onBox = (id, set) => document.getElementById(id)
+  .addEventListener('change', e => { set(e.target.checked); rebuild(); });
+onBox('fTrain', v => showTrain = v);
+onBox('fTest', v => showTest = v);
+onBox('fZoom', v => zoom = v);
+for (const r of document.querySelectorAll('input[name=colour]'))
+  r.addEventListener('change', e => { colourBy = e.target.value; rebuild(); });
+
+// Two colours only, in the palette's first two slots: the scatter form caps a categorical palette at
+// three, and the whole point here is one two-way split laid over another.
+function klass(i) { return colourBy === 'km' ? view.p.km[i] : DATA.label[i]; }
+function colourOf(i) { return klass(i) ? 'var(--series-1)' : 'var(--series-2)'; }
+
+function legend() {
+  const p = view.p;
+  const sw = c => '<svg width="13" height="13" aria-hidden="true"><circle cx="6.5" cy="6.5" r="5" fill="'
+    + (c ? 'var(--series-1)' : 'var(--series-2)') + '" stroke="var(--surface-1)" stroke-width="1.5"/>'
+    + '</svg>';
+  const names = colourBy === 'km'
+    ? ['cluster 1 — ' + (p.kmRate[1] * 100).toFixed(0) + '% positive',
+       'cluster 0 — ' + (p.kmRate[0] * 100).toFixed(0) + '% positive']
+    : ['exports (label 1)', 'does not export (label 0)'];
+  document.getElementById('legend').innerHTML =
+    '<span>' + sw(1) + names[0] + '</span><span>' + sw(0) + names[1] + '</span>'
+    + '<span style="color:var(--text-secondary)"><svg width="13" height="13" aria-hidden="true">'
+    + '<path d="M6.5 1 L12 6.5 L6.5 12 L1 6.5 Z" fill="none" stroke="currentColor" stroke-width="1.6"/>'
+    + '</svg> diamond = held-out test row</span>';
+}
+document.getElementById('fDepth').addEventListener('change', e => { depth = e.target.checked; layout(); });
+
+const VIEWS = {'3d': [-0.62, 0.30], '12': [0, 0], '13': [0, -Math.PI / 2], '32': [Math.PI / 2, 0]};
+for (const b of document.querySelectorAll('[data-view]')) {
+  b.addEventListener('click', () => {
+    [yaw, pitch] = VIEWS[b.dataset.view];
+    for (const o of document.querySelectorAll('[data-view]'))
+      o.setAttribute('aria-pressed', String(o === b));
+    layout();
+  });
+}
+const spinBtn = document.getElementById('spin');
+spinBtn.addEventListener('click', () => {
+  spinning = !spinning;
+  spinBtn.setAttribute('aria-pressed', String(spinning));
+  if (spinning) spinTimer = setInterval(() => { yaw += 0.012; layout(); }, 40);
+  else clearInterval(spinTimer);
+});
+document.getElementById('theme').addEventListener('click', () => {
+  const r = document.documentElement;
+  const dark = r.getAttribute('data-theme') === 'dark'
+    || (!r.getAttribute('data-theme') && matchMedia('(prefers-color-scheme: dark)').matches);
+  r.setAttribute('data-theme', dark ? 'light' : 'dark');
+});
+document.getElementById('tableBtn').addEventListener('click', () => {
+  const w = document.getElementById('tableWrap');
+  w.hidden = !w.hidden;
+  if (!w.hidden) buildTable();
+});
+
+// drag to turn
+let drag = null;
+S.addEventListener('pointerdown', e => {
+  drag = {x: e.clientX, y: e.clientY, yaw: yaw, pitch: pitch};
+  S.classList.add('drag'); S.setPointerCapture(e.pointerId);
+});
+S.addEventListener('pointermove', e => {
+  if (!drag) return;
+  yaw = drag.yaw + (e.clientX - drag.x) * 0.009;
+  pitch = Math.max(-1.45, Math.min(1.45, drag.pitch - (e.clientY - drag.y) * 0.009));
+  for (const b of document.querySelectorAll('[data-view]')) b.setAttribute('aria-pressed', 'false');
+  layout();
+});
+const endDrag = () => { drag = null; S.classList.remove('drag'); };
+S.addEventListener('pointerup', endDrag);
+S.addEventListener('pointercancel', endDrag);
+
+// ---- geometry -------------------------------------------------------------
+function rot(X, Y, Z) {
+  const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const x1 = X * cy + Z * sy, z1 = -X * sy + Z * cy;
+  const y2 = Y * cp - z1 * sp, z2 = Y * sp + z1 * cp;
+  const k = DEPTH / (DEPTH - z2);                 // weak perspective: nearer is bigger
+  return {sx: BOX.cx + x1 * k * FIT, sy: BOX.cy - y2 * k * FIT, z: z2, k: k};
+}
+
+/** The cube's own corners decide the scale, recomputed every turn, so it never grows out of its card
+ *  however it is turned - a plot that overflows its panel is not a plot. */
+function fit() {
+  FIT = 1;
+  let m = 0;
+  for (const a of [-1, 1]) for (const b of [-1, 1]) for (const c of [-1, 1]) {
+    const q = rot(a, b, c);
+    m = Math.max(m, Math.abs(q.sx - BOX.cx), Math.abs(q.sy - BOX.cy));
+  }
+  FIT = (BOX.r * 0.88) / m;
+}
+
+function visible(i) { return DATA.split[i] === 'test' ? showTest : showTrain; }
+
+function pct(v, q) { const a = v.slice().sort((m, n) => m - n);
+  return a[Math.min(a.length - 1, Math.max(0, Math.round(q * (a.length - 1))))]; }
+
+// ---- build: everything that changes only when the data or the filters change ----
+function rebuild() {
+  const p = DATA.panels[panel];
+  const nc = p.p.length;
+  const idx = [];
+  for (let i = 0; i < p.p[0].length; i++) if (visible(i)) idx.push(i);
+
+  // one range per component, so the cube is not owned by whichever component has the big numbers;
+  // a handful of far-out rows would squash the rest into a blob, hence the middle 98% by default
+  const rng = [];
+  for (let c = 0; c < 3; c++) {
+    // a tiny table can yield fewer than three components; that axis then has nothing on it
+    const col = p.p[c];
+    if (!col) { rng.push([-1, 1]); continue; }
+    const v = idx.map(i => col[i]);
+    const lo = zoom ? pct(v, 0.01) : Math.min(...v), hi = zoom ? pct(v, 0.99) : Math.max(...v);
+    const m = (hi - lo) * 0.05 || 1;
+    rng.push([lo - m, hi + m]);
+  }
+  const unit = c => { const [lo, hi] = rng[c]; return v => (v - lo) / (hi - lo) * 2 - 1; };
+  const u = [unit(0), unit(1), unit(2)];
+  // a row outside the cube is not drawn squashed against its wall - it is left out and counted,
+  // so the picture never implies a position the row does not have
+  const inside = idx.filter(i => ![0, 1, 2].some(
+    c => p.p[c] && (p.p[c][i] < rng[c][0] || p.p[c][i] > rng[c][1])));
+
+  view = {p: p, nc: nc, idx: inside, rng: rng, u: u, outside: idx.length - inside.length};
+
+  while (S.firstChild) S.removeChild(S.firstChild);
+  view.gBox = el('g'); S.appendChild(view.gBox);
+  view.gPts = el('g'); S.appendChild(view.gPts);
+
+  nodes = [];
+  // order in the DOM is only a tie-break; the real order is by depth, set in layout()
+  for (const i of inside) {
+    const m = el(DATA.split[i] === 'test' ? 'path' : 'circle', {class: 'pt', fill: colourOf(i)});
+    m.dataset.i = i;
+    nodes.push(m);
+    view.gPts.appendChild(m);
+  }
+
+  legend();
+  density();
+  stats();
+  layout();
+  if (!document.getElementById('tableWrap').hidden) buildTable();
+}
+
+// ---- layout: everything that changes while the cloud turns ----
+function layout() {
+  const {p, idx, u, gBox, gPts} = view;
+  while (gBox.firstChild) gBox.removeChild(gBox.firstChild);
+  fit();
+
+  // the cube, drawn as its 12 edges, recessive
+  const C = [];
+  for (const a of [-1, 1]) for (const b of [-1, 1]) for (const c of [-1, 1]) C.push(rot(a, b, c));
+  const E = [[0,1],[0,2],[0,4],[1,3],[1,5],[2,3],[2,6],[3,7],[4,5],[4,6],[5,7],[6,7]];
+  for (const [a, b] of E)
+    gBox.appendChild(el('line', {class: 'box', 'stroke-width': 1,
+      x1: C[a].sx, y1: C[a].sy, x2: C[b].sx, y2: C[b].sy}));
+
+  // one labelled axis per component, from the back-bottom-left corner outward
+  const O = rot(-1, -1, -1);
+  const AX = [[[1, -1, -1], 'PC1', 0], [[-1, 1, -1], 'PC2', 1], [[-1, -1, 1], 'PC3', 2]];
+  for (const [v, nm, c] of AX) {
+    const e = rot(v[0], v[1], v[2]);
+    gBox.appendChild(el('line', {class: 'box', 'stroke-width': 2, x1: O.sx, y1: O.sy,
+      x2: e.sx, y2: e.sy}));
+    const t = el('text', {class: 'axt', x: e.sx + (e.sx - O.sx) * 0.09,
+      y: e.sy + (e.sy - O.sy) * 0.09 + 4, 'text-anchor': 'middle'});
+    t.textContent = nm + ' (' + (p.var[c] === undefined ? '-' : p.var[c] + '%') + ')';
+    gBox.appendChild(t);
+  }
+
+  // points, far ones first so the near ones sit on top
+  const proj = [];
+  for (let k = 0; k < idx.length; k++) {
+    const i = idx[k];
+    const q = rot(u[0](p.p[0][i]), u[1](p.p[1][i]), u[2](p.p[2] ? p.p[2][i] : 0));
+    proj.push({k: k, i: i, q: q});
+  }
+  proj.sort((a, b) => a.q.z - b.q.z);
+  for (const {k, i, q} of proj) {
+    const n = nodes[k], r = 4.4 * (depth ? q.k : 1);
+    if (n.tagName === 'path')
+      n.setAttribute('d', 'M' + q.sx + ' ' + (q.sy - r * 1.22) + 'L' + (q.sx + r * 1.22) + ' ' + q.sy
+        + 'L' + q.sx + ' ' + (q.sy + r * 1.22) + 'L' + (q.sx - r * 1.22) + ' ' + q.sy + 'Z');
+    else { n.setAttribute('cx', q.sx); n.setAttribute('cy', q.sy); n.setAttribute('r', r); }
+    // the far half of the cloud fades, so "in front" reads without stereo
+    n.setAttribute('fill-opacity', depth ? (0.55 + 0.45 * (q.z + 1) / 2).toFixed(3) : 1);
+    gPts.appendChild(n);
+  }
+}
+
+// ---- the PC1 density strip, which does not turn ----
+function density() {
+  const {p, idx} = view;
+  const g = el('g'); S.appendChild(g);
+  const [lo, hi] = view.rng[0], NB = 44, bw = (hi - lo) / NB;
+  const sx = v => DEN.l + (v - lo) / (hi - lo) * (DEN.r - DEN.l);
+  const hist = [[], []];
+  for (const c of [0, 1]) {
+    const h = new Array(NB).fill(0); let n = 0;
+    for (const i of idx) if (klass(i) === c) { n++;
+      h[Math.min(NB - 1, Math.max(0, Math.floor((p.p[0][i] - lo) / bw)))]++; }
+    hist[c] = n ? h.map(v => v / n) : h;
+  }
+  const hmax = Math.max(1e-9, ...hist[0], ...hist[1]);
+  const dy = v => DEN.top + DEN.h - (v / hmax) * DEN.h;
+  g.appendChild(el('line', {class: 'box', 'stroke-width': 1, x1: DEN.l, x2: DEN.r,
+    y1: DEN.top + DEN.h, y2: DEN.top + DEN.h}));
+  for (const c of [1, 0]) {
+    let d = 'M' + DEN.l + ' ' + (DEN.top + DEN.h);
+    for (let b = 0; b < NB; b++) {
+      const xa = sx(lo + b * bw), xb = sx(lo + (b + 1) * bw), yv = dy(hist[c][b]);
+      d += 'L' + xa + ' ' + yv + 'L' + xb + ' ' + yv;
+    }
+    d += 'L' + DEN.r + ' ' + (DEN.top + DEN.h) + 'Z';
+    const col = c ? 'var(--series-1)' : 'var(--series-2)';
+    g.appendChild(el('path', {d: d, fill: col, 'fill-opacity': 0.16, stroke: col,
+      'stroke-width': 2, 'stroke-linejoin': 'round'}));
+  }
+  const dl = el('text', {class: 'axt', x: DEN.l, y: DEN.top - 6});
+  dl.textContent = colourBy === 'km'
+    ? 'share of each k-means cluster along PC1'
+    : 'share of each class along PC1 — where the two outlines sit apart, PC1 tells them apart';
+  g.appendChild(dl);
+  if (view.outside) {
+    const ol = el('text', {class: 'ax', x: DEN.r, y: DEN.top - 6, 'text-anchor': 'end'});
+    ol.textContent = view.outside + ' row' + (view.outside > 1 ? 's' : '')
+      + ' lie outside the cube and are not drawn';
+    g.appendChild(ol);
+  }
+}
+
+function stats() {
+  const p = view.p;
+  const q = (k, v) => '<div class="kv"><span>' + k + '</span><b>' + v + '</b></div>';
+  let h = q('features in', p.nf) + q('rows plotted', view.idx.length)
+    + q('variance in the cube', p.var.reduce((a, b) => a + b, 0).toFixed(1) + '%');
+  p.auc.forEach((a, c) => { h += q('PC' + (c + 1) + ' one-axis AUC', a.toFixed(3)); });
+  h += q('best single feature', p.best[1].toFixed(3));
+  h += q('k-means vs the label (ARI)', (p.kmAri >= 0 ? '+' : '') + p.kmAri.toFixed(3));
+  document.getElementById('stats').innerHTML = h;
+  document.getElementById('statnote').innerHTML =
+    'An AUC of 0.500 means the axis says nothing about the label. The best single feature here is '
+    + '<code>' + p.best[0] + '</code> at ' + p.best[1].toFixed(3) + ' — if no component reaches '
+    + 'that, the cloud is showing you less than one column already does. All of these are fitted on '
+    + 'every row, test included: read them as description, not performance.'
+    + '<br><br>The adjusted Rand index compares the ' + DATA.k + ' groups k-means finds, without ever '
+    + 'seeing a label, with the ' + DATA.k + ' groups we annotated: 0 means they have nothing to do '
+    + 'with each other, 1 that they are the same split. Switch the colouring above to see it.';
+  let lh = '';
+  p.load.forEach((L, c) => {
+    lh += '<div style="color:var(--text-secondary);margin-top:6px">PC' + (c + 1) + '</div>';
+    for (const [n, v] of L)
+      lh += '<div><code>' + n + '</code><i>' + (v > 0 ? '+' : '') + v.toFixed(2) + '</i></div>';
+  });
+  document.getElementById('loads').innerHTML = lh;
+}
+
+// ---- hover ----------------------------------------------------------------
+const tip = document.getElementById('tip');
+S.addEventListener('mouseover', e => {
+  const i = e.target.dataset && e.target.dataset.i;
+  if (i === undefined || drag) return;
+  const m = DATA.meta[i], p = view.p;
+  const col = DATA.label[i] ? 'var(--series-1)' : 'var(--series-2)';
+  const row = (k, v) => v ? '<div class="tr"><span>' + k + '</span><span>' + v + '</span></div>' : '';
+  tip.innerHTML =
+    '<div class="ti"><svg width="11" height="11"><circle cx="5.5" cy="5.5" r="5" fill="' + col
+      + '"/></svg>' + (m.protein || m.accession || 'row ' + i) + '</div>'
+    + row('peptide', '<code>' + m.peptide + '</code>')
+    + row('label', DATA.label[i] ? 'exports (1)' : 'does not export (0)')
+    + row('split', DATA.split[i] + ', fold ' + m.fold)
+    + row('organism', m.organism)
+    + row('accession', m.accession + (m.start ? ' @ ' + m.start : ''))
+    + row('group', m.group)
+    + row('k-means', 'cluster ' + p.km[i])
+    + row('PC1/2/3', p.p.map(c => fmt(c[i])).join(' / '));
+  tip.style.opacity = 1;
+});
+S.addEventListener('mousemove', e => {
+  const x = Math.min(e.clientX + 16, innerWidth - tip.offsetWidth - 10);
+  const y = Math.min(e.clientY + 16, innerHeight - tip.offsetHeight - 10);
+  tip.style.left = x + 'px'; tip.style.top = y + 'px';
+});
+S.addEventListener('mouseout', e => {
+  if (e.target.dataset && e.target.dataset.i !== undefined) tip.style.opacity = 0;
+});
+
+function buildTable() {
+  const p = view.p, t = document.getElementById('tbl');
+  const head = ['protein', 'peptide', 'label', 'split', 'fold', 'organism', 'accession',
+    'PC1', 'PC2', 'PC3'];
+  let h = '<thead><tr>' + head.map(x => '<th>' + x + '</th>').join('') + '</tr></thead><tbody>';
+  const idx = view.idx.slice().sort((a, b) => p.p[0][a] - p.p[0][b]);
+  for (const i of idx) {
+    const m = DATA.meta[i];
+    h += '<tr><td>' + m.protein + '</td><td><code>' + m.peptide + '</code></td><td>'
+      + (DATA.label[i] ? 'exports (1)' : 'does not export (0)') + '</td><td>' + DATA.split[i]
+      + '</td><td class="num">' + m.fold + '</td><td>' + m.organism + '</td><td>' + m.accession
+      + '</td>' + p.p.map(c => '<td class="num">' + fmt(c[i]) + '</td>').join('') + '</tr>';
+  }
+  t.innerHTML = h + '</tbody>';
+}
+
+rebuild();
+</script>
+</body>
+</html>
