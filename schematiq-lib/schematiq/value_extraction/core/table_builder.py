@@ -43,7 +43,8 @@ class TableBuilder:
                  on_document_started: Optional[Callable[[str, int], None]] = None,
                  write_skip_rationale_artifact: Optional[bool] = None,
                  reference_context: Optional[str] = None,
-                 enable_figures: bool = True):
+                 enable_figures: bool = True,
+                 max_units_per_document: Optional[int] = None):
         self.llm = llm
         self.retriever = retriever
         self.cache = cache or LLMCache()
@@ -59,7 +60,11 @@ class TableBuilder:
             else lib_config.write_artifacts
         )
         # Pass should_stop and on_warning to PaperProcessor for fine-grained stop checking and warning reporting
-        self.paper_processor = PaperProcessor(llm, self.cache, retriever, on_value_extracted, should_stop, on_warning, reference_context=reference_context)
+        self.paper_processor = PaperProcessor(
+            llm, self.cache, retriever, on_value_extracted, should_stop, on_warning,
+            reference_context=reference_context,
+            max_units_per_document=max_units_per_document,
+        )
         self.row_manager = RowDataManager()
         self._stopped = False  # Track if we stopped early
         self._skipped_documents: List[SkippedDocument] = []

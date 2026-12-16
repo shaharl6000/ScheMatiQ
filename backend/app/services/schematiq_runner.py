@@ -596,6 +596,8 @@ class ScheMatiQRunner(WebSocketBroadcasterMixin):
             }
             if obs_unit.example_names:
                 config_data["initial_observation_unit"]["example_names"] = obs_unit.example_names
+            if obs_unit.max_units_per_document is not None:
+                config_data["initial_observation_unit"]["max_units_per_document"] = obs_unit.max_units_per_document
 
             examples_suffix = ""
             if obs_unit.example_names:
@@ -1114,12 +1116,18 @@ class ScheMatiQRunner(WebSocketBroadcasterMixin):
 
         initial_obs_unit = schematiq_config.get("initial_observation_unit")
         obs_unit_already_set = initial_obs_unit and initial_obs_unit.get("definition")
+        configured_max_units = (
+            initial_obs_unit.get("max_units_per_document")
+            if isinstance(initial_obs_unit, dict) and initial_obs_unit.get("max_units_per_document") is not None
+            else schematiq_config.get("max_units_per_document")
+        )
 
         current_step = 4  # observation unit review is after retriever setup
         if obs_unit_already_set:
             obs_unit = ObservationUnit(
                 name=initial_obs_unit["name"],
-                definition=initial_obs_unit["definition"]
+                definition=initial_obs_unit["definition"],
+                max_units_per_document=configured_max_units,
             )
             logger.info("Using pre-configured observation unit for review: %s", obs_unit.name)
         else:
@@ -1170,13 +1178,17 @@ class ScheMatiQRunner(WebSocketBroadcasterMixin):
                     f"Observation unit discovery failed unexpectedly: {e}"
                 ) from e
 
+        if getattr(obs_unit, "max_units_per_document", None) is None and configured_max_units is not None:
+            obs_unit.max_units_per_document = configured_max_units
+
         session = self.session_manager.get_session(session_id)
         session.observation_unit = ObservationUnitInfo(
             name=obs_unit.name,
             definition=obs_unit.definition,
             example_names=obs_unit.example_names,
             source_document=getattr(obs_unit, 'source_document', None),
-            discovery_iteration=getattr(obs_unit, 'discovery_iteration', None)
+            discovery_iteration=getattr(obs_unit, 'discovery_iteration', None),
+            max_units_per_document=getattr(obs_unit, 'max_units_per_document', None),
         )
         session.status = SessionStatus.OBSERVATION_UNIT_REVIEW
         self.session_manager.update_session(session)
@@ -1186,6 +1198,7 @@ class ScheMatiQRunner(WebSocketBroadcasterMixin):
             "name": obs_unit.name,
             "definition": obs_unit.definition,
             "example_names": obs_unit.example_names or [],
+            "max_units_per_document": getattr(obs_unit, 'max_units_per_document', None),
         }
         await self.broadcast_observation_unit_ready(session_id, obs_unit_data)
         await concurrency_limiter.release(session_id)
@@ -1259,7 +1272,8 @@ class ScheMatiQRunner(WebSocketBroadcasterMixin):
                 definition=discovered_schema.observation_unit.definition,
                 example_names=discovered_schema.observation_unit.example_names,
                 source_document=discovered_schema.observation_unit.source_document,
-                discovery_iteration=discovered_schema.observation_unit.discovery_iteration
+                discovery_iteration=discovered_schema.observation_unit.discovery_iteration,
+                max_units_per_document=discovered_schema.observation_unit.max_units_per_document,
             )
         self.session_manager.update_session(session)
         logger.debug("Session %s saved with %d columns, status: %s", session_id, len(schema_columns), session.status)

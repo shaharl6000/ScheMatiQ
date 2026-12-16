@@ -44,6 +44,7 @@ class ObservationUnitInfo(BaseModel):
     example_names: Optional[List[str]] = None    # ["GPT-4 on MMLU", "Claude on HumanEval"]
     source_document: Optional[str] = None        # Document that helped define this unit
     discovery_iteration: Optional[int] = None    # Iteration when this unit was discovered
+    max_units_per_document: Optional[int] = None # Optional per-document cap override (default: 15)
 
 
 class PendingValue(BaseModel):

@@ -514,6 +514,7 @@ export function buildConfig(
     skip_value_extraction: advanced.skipValueExtraction,
     enable_figure_extraction: advanced.enableFigureExtraction ?? true,
     initial_observation_unit: observationUnitFromValue(advanced),
+    max_units_per_document: advanced.maxUnitsPerDocument ?? undefined,
     review_observation_unit: advanced.observationUnitMode === 'auto' ? advanced.reviewObservationUnit : undefined,
     initial_schema: advanced.initialSchemaData ?? undefined,
     initial_schema_path: !advanced.initialSchemaData ? advanced.initialSchemaPath : undefined,

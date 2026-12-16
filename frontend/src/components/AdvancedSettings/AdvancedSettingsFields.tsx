@@ -47,6 +47,7 @@ export interface AdvancedSettingsValue {
   observationUnitName: string;
   observationUnitDefinition: string;
   reviewObservationUnit: boolean;
+  maxUnitsPerDocument?: number | null;
   // LLM configuration (shown when allowLlmConfig)
   schemaProvider: string;
   schemaModel: string;
@@ -88,6 +89,7 @@ export const DEFAULT_ADVANCED_SETTINGS: AdvancedSettingsValue = {
   observationUnitName: '',
   observationUnitDefinition: '',
   reviewObservationUnit: false,
+  maxUnitsPerDocument: null,
   schemaProvider: 'gemini',
   schemaModel: DEFAULT_SCHEMA_MODEL,
   schemaTemperature: 0,
@@ -372,6 +374,31 @@ export function AdvancedSettingsFields({
             </div>
           </div>
         </RadioGroup>
+
+        <div className="space-y-1.5 pt-1">
+          <Label htmlFor="adv-max-units" className="text-xs inline-flex items-center gap-1.5">
+            Max units per document
+            <InfoTooltip text="Maximum number of observation units extracted from a single document (default: 15). Raising this above 15 also removes the default 1-5 / >8 count guidance from the unit identification prompt." />
+          </Label>
+          <Input
+            id="adv-max-units"
+            type="number"
+            min={1}
+            placeholder="15 (default)"
+            value={value.maxUnitsPerDocument ?? ''}
+            onChange={(e) => {
+              const raw = e.target.value.trim();
+              if (!raw) {
+                onChange({ maxUnitsPerDocument: null });
+                return;
+              }
+              const parsed = parseInt(raw, 10);
+              if (!Number.isNaN(parsed) && parsed >= 1) {
+                onChange({ maxUnitsPerDocument: parsed });
+              }
+            }}
+          />
+        </div>
       </div>
 
       {/* LLM configuration */}
