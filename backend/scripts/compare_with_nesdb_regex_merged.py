@@ -906,8 +906,9 @@ def align(pep: str, nes: str) -> tuple[int, int, int]:
 
 
 def peptide_matches(pep: str, s: dict, protein: str) -> bool:
-    """The peptide is this NES: aligned over at least 8 residues (or all of the shorter one) with 90% of them
-    identical, and - when the protein sequence is known and the peptide is in it - at NESdb's position."""
+    """The peptide is this NES: aligned over at least 8 residues (or all of the shorter one) with every
+    aligned residue identical (MIN_IDENTITY, 1.0 by default; --nes-identity 0.9 allows one in ten to differ),
+    and - when the protein sequence is known and the peptide is in it - at NESdb's position."""
     same, aligned, off = align(pep, s["seq"].upper())
     if not aligned or same / aligned < MIN_IDENTITY:
         return False

@@ -921,9 +921,43 @@ schema can still ask for more than it does. Proposed for v10, in order of what t
    current enumeration cannot express, so they can never become positives. See
    `nesdb-class-empty-is-schema-gap`.
 
-All five are written into **`nes_table_schema_v10_residue_verification.json`** (44 columns; v9's 43 kept
+All five were written into `nes_table_schema_v10_residue_verification.json` (44 columns; v9's 43 kept
 unchanged except for the four whose definitions these items extend, plus the query sentence, which had to
-name the new column or it would never be filled). Nothing has been re-extracted with it.
+name the new column or it would never be filled).
+
+### The trial run that broke item 3, and what replaced it (2026-12-16)
+
+Four papers whose answers we already know, extracted with v10 before anything was run on the corpus:
+`An3_10454574` (Rev `CLPPLERLTL`, where UniProt reads `QLPPLERLTL`), `SENP2_16738331` (`MYRWLVRIIGTIFRF`
+for `...LGTIFRF`), `Fbxo7_21378169` (one peptide verbatim, one absent from the protein) and
+`Bach1_15175654` (coordinates, no peptide). 13 rows, 94 Gemini calls, 12 minutes.
+
+**`Residue Verification` cannot be an extraction field.** Three findings, in order of how final they are:
+
+1. *The pipeline refuses it by construction.* Every answer needs an excerpt from the source text, and a
+   check against a reference sequence can never have one: `Nulling ungrounded answer for column 'Residue
+   Verification' (no excerpt found in source text): 'Verified'`. 4 of 13 rows were nulled for exactly that.
+2. *Where it did answer, it guessed.* Of three `Verified` claims, one was true - Fbxo7 `LVVLPLELKL` really is
+   at 332. One asserted a peptide sat at its stated residues when **the peptide is not in the protein at
+   all**: Fbxo7 `LTPDSLGFEL` 199-208, where Q9Y3I1 reads `LIVLIHLLML`. One claimed `Verified` for a row with
+   **no peptide to verify** (SENP2 143-155). Two further rows answered `No reference sequence` for proteins
+   that have one (PKI alpha P61925, Fbxo7). The model has no sequence lookup, so it produced the kind of
+   error the column was meant to catch.
+3. *44 columns crossed Gemini's schema limit.* 20 of the 94 calls came back `too many states for serving`
+   and fell back to uncontrolled generation - the guard added in `llm_backends.py` carried the run, but it
+   is a real cost of adding columns, not a free one.
+
+**What replaced it: `Peptide As Printed`** - `Wild type` / `Engineered variant` / `Extra residues added` /
+`Not stated`, in `nes_table_schema_v10_peptide_as_printed.json`. This asks only what the paper can ground,
+and it is the one fact a mechanical check cannot recover: **a deliberate mutant and a transcription error
+look identical when all you have is the mismatch.** The residue check itself is a pipeline step -
+`check_residues_against_sequence.py` - not a question for the extractor.
+
+So the honest version of item 3 is narrower than it was: the schema records provenance, the pipeline records
+verification, and 4h's correction stands - what was missing was never a thing a reader of the paper could
+have written down.
+
+Nothing has been re-extracted with either file.
 
 ## 5. A tree model on the hydrophobic pattern
 
