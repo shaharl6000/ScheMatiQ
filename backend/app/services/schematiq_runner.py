@@ -598,6 +598,9 @@ class ScheMatiQRunner(WebSocketBroadcasterMixin):
                 config_data["initial_observation_unit"]["example_names"] = obs_unit.example_names
             if obs_unit.max_units_per_document is not None:
                 config_data["initial_observation_unit"]["max_units_per_document"] = obs_unit.max_units_per_document
+                config_data["max_units_per_document"] = obs_unit.max_units_per_document
+            else:
+                config_data.pop("max_units_per_document", None)
 
             examples_suffix = ""
             if obs_unit.example_names:

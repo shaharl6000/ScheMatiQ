@@ -49,7 +49,14 @@ async def test_update_observation_unit_definition_preserves_and_updates_max_unit
             definition="Old definition text",
             max_units_per_document=30,
         ),
-        metadata=SessionMetadata(source="schematiq"),
+        metadata=SessionMetadata(
+            source="schematiq",
+            extracted_schema={
+                "query": "Q",
+                "schema": [],
+                "observation_unit": {"name": "Old", "definition": "Old definition text", "max_units_per_document": 30},
+            },
+        ),
     )
 
     session_manager = MagicMock()
@@ -77,6 +84,7 @@ async def test_update_observation_unit_definition_preserves_and_updates_max_unit
     )
     assert res2["observation_unit"]["max_units_per_document"] == 50
     assert json.loads(schema_file.read_text())["observation_unit"]["max_units_per_document"] == 50
+    assert session.metadata.extracted_schema["observation_unit"]["max_units_per_document"] == 50
 
     # Explicitly passing None clears it back to default.
     res3 = await mgr.update_observation_unit_definition(
@@ -87,3 +95,4 @@ async def test_update_observation_unit_definition_preserves_and_updates_max_unit
     )
     assert res3["observation_unit"]["max_units_per_document"] is None
     assert "max_units_per_document" not in json.loads(schema_file.read_text())["observation_unit"]
+    assert "max_units_per_document" not in session.metadata.extracted_schema["observation_unit"]

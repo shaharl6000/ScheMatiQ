@@ -392,8 +392,8 @@ export function AdvancedSettingsFields({
                 onChange({ maxUnitsPerDocument: null });
                 return;
               }
-              const parsed = parseInt(raw, 10);
-              if (!Number.isNaN(parsed) && parsed >= 1) {
+              const parsed = Number(raw);
+              if (Number.isInteger(parsed) && parsed >= 1) {
                 onChange({ maxUnitsPerDocument: parsed });
               }
             }}

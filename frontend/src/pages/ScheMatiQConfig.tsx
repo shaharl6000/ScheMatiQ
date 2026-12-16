@@ -328,6 +328,7 @@ const ScheMatiQConfigPage = () => {
       convergence_threshold: restoredConfig.convergence_threshold,
       skip_value_extraction: restoredConfig.skip_value_extraction ?? false,
       enable_figure_extraction: restoredConfig.enable_figure_extraction ?? true,
+      max_units_per_document: restoredConfig.max_units_per_document,
       schema_creation_backend: restoredConfig.schema_creation_backend || prev.schema_creation_backend,
       value_extraction_backend: restoredConfig.value_extraction_backend || prev.value_extraction_backend,
       retriever: normalizeRestoredRetriever(restoredConfig.retriever) || prev.retriever,

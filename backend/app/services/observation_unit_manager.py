@@ -373,6 +373,17 @@ class ObservationUnitManager:
 
         # Update session
         session.observation_unit = updated_observation_unit
+        if isinstance(session.metadata.extracted_schema, dict):
+            cached_obs = {
+                "name": updated_observation_unit.name,
+                "definition": updated_observation_unit.definition,
+                "example_names": updated_observation_unit.example_names,
+                "source_document": updated_observation_unit.source_document,
+                "discovery_iteration": updated_observation_unit.discovery_iteration,
+            }
+            if updated_observation_unit.max_units_per_document is not None:
+                cached_obs["max_units_per_document"] = updated_observation_unit.max_units_per_document
+            session.metadata.extracted_schema["observation_unit"] = cached_obs
         session.metadata.last_modified = datetime.now()
         # Only flag rediscovery after schema exists — initial review pause just resumes forward.
         session.metadata.mark_observation_unit_edited(
