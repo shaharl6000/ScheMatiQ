@@ -61,6 +61,7 @@ Thumbs.db
 
 # Logs
 *.log
+*.log.[0-9]*
 
 # Local cache of converted uploads (backend/app/services/conversion_cache.py)
 backend/conversion_cache/
