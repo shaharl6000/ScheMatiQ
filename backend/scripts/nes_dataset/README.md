@@ -707,8 +707,8 @@ right site, and see what the model scores on those alone. Three measurements ans
 corrects a claim this README made earlier.
 
 Scripts: `label_noise_curve.py`, `build_gold_standard_set.py`, `measure_gold_standard_set.py`,
-`diagnose_negatives.py`, on the 648-row table of 4f via the shared loader `augmented_stack.py`. All four
-read their inputs from `$NES_WORK`.
+`diagnose_negatives.py` and `check_residues_against_sequence.py`, on the 648-row table of 4f via the
+shared loader `augmented_stack.py`. All of them read their inputs from `$NES_WORK`.
 A self-contained write-up of 4h and 4i together, readable without this README, is in
 `label_reliability_report.md`.
 
@@ -789,7 +789,7 @@ The ordinary negatives split by *why* they failed the bar:
 
 | reason | n | median | above pos. median |
 |---|---|---|---|
-| nothing to check against (no sequence, no match) | 75 | 0.357 | 25% |
+| the check never ran (protein absent from NESdb) | 75 | 0.357 | 25% |
 | peptide not in the protein at all | 22 | 0.353 | 23% |
 | peptide in the protein, elsewhere | 6 | 0.414 | 33% |
 | peptide at the stated residues (excluded on another criterion) | 5 | 0.477 | 40% |
@@ -797,9 +797,37 @@ The ordinary negatives split by *why* they failed the bar:
 | only a residue range, no peptide | 2 | 0.435 | 0% |
 
 The gold negatives are simply **easier**: a segment somebody cut out deliberately and watched fail. The
-ordinary negatives are the hard ones, and 97 of the 115 cannot be verified at all - 75 with nothing to check
-against, 22 whose peptide is not in the protein. Their labels are sound: 111 of 115 carry verdict `Proven not
-NES`, 106 carry class `Not an NES`. It is the *residues* that are unverifiable, not the biology.
+ordinary negatives are the hard ones. Their labels are sound: 111 of 115 carry verdict `Proven not NES`, 106
+carry class `Not an NES`.
+
+**Correction, 2026-12-16, on what "verified" meant here.** The `UniProt Check` column is produced by
+`compare_with_nesdb_regex_merged.py`, and it only runs on a row that was matched to a NESdb entry - the
+sequence it reads is NESdb's copy of the protein, or a FASTA fetched by that entry's accession. So the gold
+filter was in part *"is this protein in NESdb"*, and the 75 blanks are rows the check **never ran on**, not
+rows that cannot be checked: 46 are `not in NESdb`, 28 are `name only - not scored`. 70 of the 75 carry a
+protein sequence and an accession in our own table.
+
+Re-checking every negative against the `protein_sequence` column we already hold:
+
+| | all 197 negatives | the 115 ordinary |
+|---|---|---|
+| peptide at the stated residues (within 2) | **129** | 64 |
+| peptide in the sequence, no coordinates to compare | 13 | 13 |
+| peptide elsewhere in the sequence | 24 | 7 |
+| peptide not in our sequence | 26 | 26 |
+| no sequence in our table | 5 | 5 |
+
+So 53 of the 75 "never ran" rows do have their peptide at the stated residues. The same applies to the 22
+`peptide not in the protein`: that verdict was reached against NESdb's copy, and against ours 3 of them sit
+at the stated residues and 8 match verbatim - one (APC `KQAAVNAAVQRVQLPDA`, 4 residues from wild type with an
+alanine among them) is a deliberate mutant, which is a correct negative whose peptide *should* not match.
+
+**What this does and does not change.** The gold set is what it is, so the AUCs above stand. The reading of
+them sharpens rather than reverses: the +0.085 is even more clearly selection, because one of the filters
+turns out to have been NESdb membership. What has to be withdrawn is the stronger claim that most of our
+negatives are unverifiable - **129 of 197 verify against the sequence we hold**. The real gap is narrower and
+differently shaped: 26 negatives whose peptide is nowhere in our sequence, 24 at a different position, and no
+column anywhere that records which of those a row is.
 
 So the five rows that are verified and still ordinary score **highest of all** (0.477, 40% above the positive
 median) - which is the cleanest statement of the point. Reliability of the label is not what separates these
@@ -820,10 +848,11 @@ over 0.717 and nowhere near 0.85-0.90, so "0.70 is noise masking a 0.90" is not 
 is the narrower claim: **the negatives are the weak side of the table.** That is 5i again - the ceiling is the
 near-miss task - reached from the label-quality direction instead of the feature direction.
 
-The actionable residue is not a cleaning pass. It is that **97 of our 197 negatives cannot be checked at
-all**, which is a visibility hole, not noise: we do not know what they are. Hence the `Residue Verification`
-column proposed at the end of 4i - not because it would raise the score, but because without it we cannot say
-what the score was measured on.
+The actionable residue is not a cleaning pass. It is that the table has **no column that records whether a
+row's residues were checked, or against what** - which is how a check that never ran on 75 negatives was
+read, for a day, as 75 negatives that cannot be checked. Hence the `Residue Verification` column proposed at
+the end of 4i: not because it would raise the score, but because without it we cannot say what the score was
+measured on, and 50 of those 75 turned out to verify fine.
 
 ## 4i. Which window do we train on - the printed peptide, the coordinates, or the sequence (2026-12-16)
 
@@ -877,16 +906,24 @@ schema can still ask for more than it does. Proposed for v10, in order of what t
    reconstruct after the fact.
 2. **`NES Coordinates`** - add: *state whose numbering, and whether the peptide at those residues in the
    canonical sequence matches the peptide reported.* B's -0.024 is the cost of not knowing this.
-3. **A new column, `Residue Verification`** - one of `verified against the canonical sequence` / `found
-   elsewhere in the protein` / `not found` / `no sequence available` / `deliberate mutant`. This is the
-   highest-value item on the list: it is the column that would have told us, without a day of work, that 97
-   of our 197 negatives are unverifiable, and it is the only way to report what a score was measured on.
+3. **A new column, `Residue Verification`** - one of `Verified` / `Found elsewhere` / `Not found` /
+   `Deliberate mutant` / `Coordinates only` / `No reference sequence`, with the position or the closest
+   match written out. This is the highest-value item on the list, and 4h's correction is the argument for
+   it: a check that silently only ran on NESdb proteins was read as a property of the rows. The column makes
+   the four cases that look identical in the cells as they stand - right, misplaced, wrong, and mutant on
+   purpose - say which they are, and it is the only way to report what a score was measured on.
+   **Written: `nes_table_schema_v10_residue_verification.json`.**
 4. **`Source of NES Boundaries`** - the 17 rows of 4f that rest on `Earlier report` or `Consensus match` need
    the PMID of the earlier report, and `Consensus match` needs to say which consensus. As written, the value
    cannot be audited.
 5. **Two class labels that do not exist** - `NES - binding only` and `Not CRM1 cargo (protein level)`. 4d
-   found 9 rows with proven CRM1 binding and no export assay, which the current enumeration cannot express,
-   so they can never become positives. See `nesdb-class-empty-is-schema-gap`.
+   found 9 rows with proven CRM1 binding and no export assay and 11 protein-level negatives, which the
+   current enumeration cannot express, so they can never become positives. See
+   `nesdb-class-empty-is-schema-gap`.
+
+All five are written into **`nes_table_schema_v10_residue_verification.json`** (44 columns; v9's 43 kept
+unchanged except for the four whose definitions these items extend, plus the query sentence, which had to
+name the new column or it would never be filled). Nothing has been re-extracted with it.
 
 ## 5. A tree model on the hydrophobic pattern
 

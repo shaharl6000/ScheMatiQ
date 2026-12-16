@@ -142,7 +142,7 @@ And the ordinary negatives split by *why* they failed the gold bar:
 
 | reason | n | median | above pos. median |
 |---|---|---|---|
-| nothing to check against (no sequence, no match) | 75 | 0.357 | 25% |
+| the check never ran (protein absent from NESdb) | 75 | 0.357 | 25% |
 | peptide not in the protein at all | 22 | 0.353 | 23% |
 | peptide in the protein, but elsewhere | 6 | 0.414 | 33% |
 | **peptide at the stated residues** (excluded on another criterion) | 5 | **0.477** | **40%** |
@@ -155,7 +155,36 @@ merely missed another criterion score **highest of the whole group**. Verificati
 these sets. Difficulty is.
 
 Their labels, meanwhile, are sound: of the 115 ordinary negatives, 111 carry the verdict `Proven not NES` and
-106 the class `Not an NES`. It is the residues that are unverifiable, not the biology.
+106 the class `Not an NES`.
+
+### A correction to the criterion itself
+
+The residue check used above comes from our NESdb comparison, and it only runs on a row whose protein was
+matched to a NESdb entry - the sequence it reads is NESdb's copy, or a FASTA fetched by that entry's
+accession. Two consequences, found on re-reading the code:
+
+* The gold filter was partly **"is this protein in NESdb"**, not purely "are the residues right". That makes
+  the +0.085 *more* clearly a selection effect, not less.
+* The 75 blanks are rows the check **never ran on** (46 not in NESdb, 28 matched by name only), not rows
+  that cannot be checked. 70 of the 75 carry a protein sequence and an accession in our own table.
+
+Re-checking every negative against the protein sequence we already hold:
+
+| | all 197 negatives | the 115 ordinary |
+|---|---|---|
+| peptide at the stated residues (within 2) | **129** | 64 |
+| peptide in the sequence, no coordinates to compare | 13 | 13 |
+| peptide elsewhere in the sequence | 24 | 7 |
+| peptide not in our sequence | 26 | 26 |
+| no sequence in our table | 5 | 5 |
+
+53 of the 75 do verify. And of the 22 `peptide not in the protein`, 3 sit at the stated residues in our
+sequence and 8 match it verbatim; one, APC `KQAAVNAAVQRVQLPDA`, is 4 residues from wild type with an alanine
+among them - a deliberate mutant, a correct negative whose peptide *should* not match.
+
+The gold-set AUCs are unaffected - the set is what it is. What has to be withdrawn is the stronger claim that
+most of our negatives are unverifiable. **129 of 197 verify.** The real gap is narrower: 26 whose peptide is
+nowhere in our sequence, 24 at a different position, and no column that records which of those a row is.
 
 ---
 
@@ -193,14 +222,16 @@ language-model aggregates, which do not register one conservative substitution i
 gold set is a real improvement over 0.717 and nowhere near 0.85-0.90.
 
 What *is* supported is the narrower version of the same intuition: **the negatives are the weak side of the
-table.** Not because they are mislabelled, but because 97 of our 197 cannot be checked at all - 75 with
-nothing to check against, 22 whose peptide is not in the protein. That is a visibility hole rather than
-noise. We do not know what those rows are.
+table.** Not because they are mislabelled - 129 of 197 have their peptide exactly where the row says, and
+111 of the 115 ordinary ones carry an explicit `Proven not NES` - but because they are the near misses, and
+because nothing in the table records which of them were ever checked, or against what.
 
 So the recommendation is not a cleaning pass. It is a column: a `Residue Verification` field in the
-extraction schema, stating for every row whether the residues were verified against the canonical sequence,
-found elsewhere, not found, unavailable, or a deliberate mutant. It would not raise the score. It would tell
-us what the score was measured on, which is the thing the question was really asking.
+extraction schema, saying for every row whether the residues are verified, found elsewhere, not found, a
+deliberate mutant, coordinates only, or without a reference sequence. It would not raise the score. It would
+tell us what the score was measured on - and the correction in §5, where a check that quietly only ran on
+NESdb proteins was read for a day as a property of 75 rows, is the argument for it. Written as
+`nes_table_schema_v10_residue_verification.json`; nothing has been re-extracted with it.
 
 ---
 
