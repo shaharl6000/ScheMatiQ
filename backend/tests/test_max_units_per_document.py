@@ -1,7 +1,6 @@
 """Tests for max_units_per_document plumbing in backend config and observation unit manager."""
 
 import json
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest

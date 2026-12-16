@@ -10,7 +10,6 @@ from schematiq.value_extraction.config.prompts import (
     SYSTEM_PROMPT_UNIT_IDENTIFICATION,
     build_unit_identification_system_prompt,
 )
-from schematiq.value_extraction.core import paper_processor as pp_mod
 from schematiq.value_extraction.core.paper_processor import (
     PaperProcessor,
     _max_units_from_env,
