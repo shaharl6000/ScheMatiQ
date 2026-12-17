@@ -27,7 +27,11 @@ COPY schematiq-lib/ /app/schematiq-lib/
 # default CUDA build, which is ABI-incompatible with this CPU-only torch and
 # breaks transformers at import time with a confusing "Could not import
 # module 'PreTrainedModel'" error instead of a torchvision one.
-RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
+# Pin filelock<4 here (together requires filelock<4,>=3.13.1) so torch does
+# not install filelock 4.x (which has a filelock/_soft/ package directory)
+# only for a later layer to downgrade it to 3.x (where filelock/_soft.py is a
+# module file), which can leave a stale filelock/_soft/ package shadowing it.
+RUN pip install --no-cache-dir torch "filelock>=3.13.1,<4.0" --index-url https://download.pytorch.org/whl/cpu
 
 # Install schematiq-lib as editable package (torch already satisfied)
 RUN pip install --no-cache-dir -e /app/schematiq-lib/ --extra-index-url https://download.pytorch.org/whl/cpu
@@ -43,6 +47,9 @@ RUN pip install --no-cache-dir -r /app/backend/requirements.txt --extra-index-ur
 # path must match what's passed there.
 ENV DOCLING_ARTIFACTS_PATH=/opt/docling-models
 RUN docling-tools models download --output-dir ${DOCLING_ARTIFACTS_PATH}
+
+# Fail the build early if core ML/HF imports are broken (e.g. dependency skew).
+RUN python -c "import filelock, huggingface_hub.hf_api, transformers, sentence_transformers"
 
 # Copy backend source code
 COPY backend/ /app/backend/
