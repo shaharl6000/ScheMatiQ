@@ -11,11 +11,29 @@ D = _os.environ.get('NES_DATA', _os.path.expanduser('~/Downloads')).rstrip('/') 
 t = pd.read_csv(S + 'nes_aug_v2.csv', dtype=str).fillna('')
 m = pd.read_csv(D + 'nes_merged_2026-12-13.csv', dtype=str).fillna('')
 cmp_ = pd.read_csv(S + 'nesdb_regex/nes_merged_2026-12-13_vs_nesdb.csv', dtype=str).fillna('')
-KEY = ['Source Document', 'Observation Unit']
+# (Source Document, Observation Unit) is NOT unique: 666 of the 2618 merged rows share one with
+# another row, because a paper that tested several candidate segments often names them the same way.
+# Joining on it and dropping duplicates gave 320 rows a neighbour's verdict - 29 of them trainable, and
+# it moved 4 rows in and out of the gold set. The augmented table is built row-for-row from the merged
+# export, so these cells are taken by POSITION, and the alignment is asserted rather than assumed.
 cols = ['Crm1 Dependence Of This Nes', 'Reporter Sufficiency Test', 'Mutations In Nes Blocking Export',
         'Experimentally Validated Nes Sequence', 'Nes Verdict', 'Nesdb Classification']
-j = t.merge(m[KEY + cols].drop_duplicates(KEY), on=KEY, how='left') \
-     .merge(cmp_[KEY + ['NES Match', 'UniProt Check', 'Match']].drop_duplicates(KEY), on=KEY, how='left')
+if len(m) != len(t):
+    raise SystemExit(f'nes_merged and nes_aug_v2 have {len(m)} and {len(t)} rows: not row-aligned')
+for _k in ('Source Document', 'Nes Peptide Sequence', 'Nes Coordinates'):
+    if not (m[_k].values == t[_k].values).all():
+        raise SystemExit(f'nes_merged and nes_aug_v2 disagree on {_k}: not row-aligned')
+j = t.copy()
+for _c in cols:
+    j[_c] = m[_c].values
+# The NESdb comparison is a separate run and may hold a different row set, so it is still joined - on a
+# key wide enough to be unique. Rows whose key is ambiguous get no comparison cells rather than a guess.
+CKEY = ['Source Document', 'Observation Unit', 'Nes Peptide Sequence', 'Nes Coordinates']
+CKEY = [c for c in CKEY if c in cmp_.columns]
+_amb = cmp_.duplicated(CKEY, keep=False)
+if _amb.any():
+    print(f'{_amb.sum()} comparison rows have an ambiguous key and are dropped, not guessed')
+j = j.merge(cmp_.loc[~_amb, CKEY + ['NES Match', 'UniProt Check', 'Match']], on=CKEY, how='left')
 j.index = t.index
 j = j.fillna('')
 tr = j['use_for_training'] == 'True'
