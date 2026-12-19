@@ -67,3 +67,21 @@ def test_unknown_model_falls_back_without_raising():
 def test_cost_math():
     p = get_model_pricing("gemini", "gemini-3.8-flash", as_of=BEFORE_2027)
     assert calculate_cost(1_000_000, 1_000_000, p) == pytest.approx(4.50)
+
+
+@pytest.mark.parametrize(
+    "model,expected_input,expected_output,expected_cached",
+    [
+        (ModelNames.GEMINI_4_HYDROGEN, 1.50, 7.50, 0.075),
+        (ModelNames.GEMINI_HELIUM, 1.50, 7.50, 0.075),
+        (ModelNames.GEMINI_4_NEON, 3.00, 15.00, 0.15),
+        (ModelNames.GEMINI_4_CARBON, 4.00, 20.00, 0.20),
+    ],
+)
+def test_gemini_4_models_are_priced_explicitly(
+    model, expected_input, expected_output, expected_cached
+):
+    p = get_model_pricing("gemini", model, as_of=BEFORE_2027)
+    assert p["input"] == pytest.approx(expected_input)
+    assert p["output"] == pytest.approx(expected_output)
+    assert p["cached_input"] == pytest.approx(expected_cached)

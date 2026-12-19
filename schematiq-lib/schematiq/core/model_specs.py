@@ -61,6 +61,9 @@ class ModelNames:
     GEMINI_37_FLASH = "gemini-3.7-flash"
     GEMINI_38_FLASH = "gemini-3.8-flash"
     GEMINI_4_HYDROGEN = "gemini-4-hydrogen"
+    GEMINI_HELIUM = "gemini-helium"
+    GEMINI_4_NEON = "gemini-4-neon"
+    GEMINI_4_CARBON = "gemini-4-carbon"
     GEMINI_31_PRO_PREVIEW = "gemini-3.1-pro-preview"
     GEMINI_15_FLASH = "gemini-1.5-flash"
 
@@ -138,6 +141,30 @@ MODEL_SPECS: Dict[str, Dict[str, ModelSpec]] = {
             1_048_576, 65_536, supports_thinking=True, uses_thinking_level=True,
             supports_sampling_params=False,
             allowed_thinking_levels=("low", "medium", "high", "xhigh"),
+            fallback_thinking_level="medium",
+        ),
+        # Gemini Helium: 1M unified window, 64K default output cap.
+        # Levels minimal/low/medium/high (server default)/xhigh.
+        ModelNames.GEMINI_HELIUM: ModelSpec(
+            1_048_576, 65_536, supports_thinking=True, uses_thinking_level=True,
+            supports_sampling_params=False,
+            allowed_thinking_levels=("minimal", "low", "medium", "high", "xhigh"),
+            fallback_thinking_level="medium",
+        ),
+        # Gemini 4 Neon: 1M unified window, 64K default output cap.
+        # Levels low/medium/high (server default)/xhigh.
+        ModelNames.GEMINI_4_NEON: ModelSpec(
+            1_048_576, 65_536, supports_thinking=True, uses_thinking_level=True,
+            supports_sampling_params=False,
+            allowed_thinking_levels=("low", "medium", "high", "xhigh"),
+            fallback_thinking_level="medium",
+        ),
+        # Gemini 4 Carbon: 1M unified window, 64K default output cap.
+        # Levels low/medium (server default)/high (minimal and xhigh unsupported).
+        ModelNames.GEMINI_4_CARBON: ModelSpec(
+            1_048_576, 65_536, supports_thinking=True, uses_thinking_level=True,
+            supports_sampling_params=False,
+            allowed_thinking_levels=("low", "medium", "high"),
             fallback_thinking_level="medium",
         ),
         ModelNames.GEMINI_35_FLASH_LITE: ModelSpec(
