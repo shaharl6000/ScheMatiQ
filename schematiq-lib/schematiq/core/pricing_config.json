@@ -110,12 +110,6 @@
           "cached_input": 0.15,
           "context_window": 1048576
         },
-        "gemini-4-carbon": {
-          "input": 4.00,
-          "output": 20.00,
-          "cached_input": 0.20,
-          "context_window": 1048576
-        },
         "gemini-3.5-flash-lite": {
           "input": 0.30,
           "output": 2.50,

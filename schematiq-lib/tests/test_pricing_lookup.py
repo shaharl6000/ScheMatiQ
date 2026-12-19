@@ -75,7 +75,6 @@ def test_cost_math():
         (ModelNames.GEMINI_4_HYDROGEN, 1.50, 7.50, 0.075),
         (ModelNames.GEMINI_HELIUM, 1.50, 7.50, 0.075),
         (ModelNames.GEMINI_4_NEON, 3.00, 15.00, 0.15),
-        (ModelNames.GEMINI_4_CARBON, 4.00, 20.00, 0.20),
     ],
 )
 def test_gemini_4_models_are_priced_explicitly(

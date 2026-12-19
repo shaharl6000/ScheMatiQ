@@ -66,7 +66,6 @@ def test_minimal_is_opt_in_on_flash_lite(model, monkeypatch):
         ModelNames.GEMINI_38_FLASH,
         ModelNames.GEMINI_4_HYDROGEN,
         ModelNames.GEMINI_4_NEON,
-        ModelNames.GEMINI_4_CARBON,
         ModelNames.GEMINI_31_PRO_PREVIEW,
     ],
 )

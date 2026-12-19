@@ -155,15 +155,6 @@ export const LLM_MODELS: LLMModelDefinition[] = [
     contextWindow: 1048576,
   },
   {
-    id: 'gemini-4-carbon',
-    provider: 'gemini',
-    label: 'Gemini 4 Carbon',
-    description: 'Strongest reasoning model for complex analysis, research, and coding',
-    cost: 'high',
-    speed: 'slow',
-    contextWindow: 1048576,
-  },
-  {
     id: 'gemini-3.5-flash',
     provider: 'gemini',
     label: 'Gemini 3.5 Flash',
