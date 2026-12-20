@@ -32,7 +32,12 @@ def _level(model, budget):
 
 
 @pytest.mark.parametrize(
-    "model", [ModelNames.GEMINI_35_FLASH_LITE, ModelNames.GEMINI_31_FLASH_LITE]
+    "model",
+    [
+        ModelNames.GEMINI_35_FLASH_LITE,
+        ModelNames.GEMINI_31_FLASH_LITE,
+        ModelNames.GEMINI_HELIUM,
+    ],
 )
 def test_zero_budget_maps_to_low_on_flash_lite(model, monkeypatch):
     monkeypatch.delenv("SCHEMATIQ_GEMINI_ZERO_BUDGET_LEVEL", raising=False)
@@ -40,7 +45,12 @@ def test_zero_budget_maps_to_low_on_flash_lite(model, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "model", [ModelNames.GEMINI_35_FLASH_LITE, ModelNames.GEMINI_31_FLASH_LITE]
+    "model",
+    [
+        ModelNames.GEMINI_35_FLASH_LITE,
+        ModelNames.GEMINI_31_FLASH_LITE,
+        ModelNames.GEMINI_HELIUM,
+    ],
 )
 def test_minimal_is_opt_in_on_flash_lite(model, monkeypatch):
     monkeypatch.setenv("SCHEMATIQ_GEMINI_ZERO_BUDGET_LEVEL", "minimal")
@@ -54,6 +64,8 @@ def test_minimal_is_opt_in_on_flash_lite(model, monkeypatch):
         ModelNames.GEMINI_36_FLASH,
         ModelNames.GEMINI_37_FLASH,
         ModelNames.GEMINI_38_FLASH,
+        ModelNames.GEMINI_4_HYDROGEN,
+        ModelNames.GEMINI_4_NEON,
         ModelNames.GEMINI_31_PRO_PREVIEW,
     ],
 )
