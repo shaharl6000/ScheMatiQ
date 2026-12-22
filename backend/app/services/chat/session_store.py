@@ -93,6 +93,7 @@ class ChatSessionStore:
         *,
         max_sessions: Optional[int] = None,
         ttl_seconds: Optional[float] = None,
+        pending_ttl_seconds: Optional[float] = None,
     ) -> None:
         self._max_sessions = max(
             1,
@@ -101,19 +102,41 @@ class ChatSessionStore:
         self._ttl_seconds = (
             CHAT_SESSION_TTL_SECONDS if ttl_seconds is None else ttl_seconds
         )
+        # Sessions awaiting user confirmation of a pending tool call cannot be
+        # reconstructed from persisted history alone, so give them a longer
+        # grace period (4x the idle TTL by default) before expiring.
+        self._pending_ttl_seconds = (
+            self._ttl_seconds * 4
+            if pending_ttl_seconds is None
+            else pending_ttl_seconds
+        )
         self._sessions: "OrderedDict[str, ChatSessionState]" = OrderedDict()
 
     def _prune_expired(self) -> None:
         if self._ttl_seconds <= 0 or not self._sessions:
             return
-        cutoff = time.monotonic() - self._ttl_seconds
+        now = time.monotonic()
         expired = [
             cid
             for cid, state in self._sessions.items()
-            if state.last_accessed < cutoff
+            if (now - state.last_accessed)
+            > (
+                self._pending_ttl_seconds
+                if state.pending is not None
+                else self._ttl_seconds
+            )
         ]
         for cid in expired:
             self._sessions.pop(cid, None)
+
+    def _evict_one_lru(self) -> None:
+        """Evict the oldest session without a pending confirmation, falling back
+        to the overall oldest entry if every cached session has one."""
+        for cid, state in self._sessions.items():
+            if state.pending is None:
+                self._sessions.pop(cid, None)
+                return
+        self._sessions.popitem(last=False)
 
     def create(self, state: ChatSessionState) -> str:
         self._prune_expired()
@@ -122,7 +145,7 @@ class ChatSessionStore:
         self._sessions[chat_id] = state
         self._sessions.move_to_end(chat_id)
         while len(self._sessions) > self._max_sessions:
-            self._sessions.popitem(last=False)
+            self._evict_one_lru()
         return chat_id
 
     def get(self, chat_id: str) -> Optional[ChatSessionState]:

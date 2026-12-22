@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from app.services.chat.session_store import ChatSessionState, ChatSessionStore
+from app.services.chat.session_store import ChatSessionState, ChatSessionStore, PendingToolCall
 from app.services.reference_fill_service import FillOperation, ReferenceFillService
 
 
@@ -35,6 +35,38 @@ def test_chat_session_store_ttl_prunes_idle_entries():
     assert store.get_by_workspace_session("w-old") is None
     assert store.get(id_fresh) is state_fresh
     assert store.get_by_workspace_session("w-fresh") is state_fresh
+
+
+def test_chat_session_store_preserves_pending_confirmation_longer_and_over_idle_lru():
+    store = ChatSessionStore(max_sessions=2, ttl_seconds=10.0)
+    pending_state = ChatSessionState(
+        client=None,
+        chat=None,
+        workspace_session_id="w-pending",
+        session_mode="s",
+        pending=PendingToolCall(tool_name="reextract", args={}, function_call_part=None),
+    )
+    idle_state = ChatSessionState(
+        client=None, chat=None, workspace_session_id="w-idle", session_mode="s"
+    )
+    id_pending = store.create(pending_state)
+    id_idle = store.create(idle_state)
+
+    # Exceeding max_sessions evicts the idle session rather than the older pending one.
+    id_new = store.create(
+        ChatSessionState(client=None, chat=None, workspace_session_id="w-new", session_mode="s")
+    )
+    assert store.get(id_pending) is pending_state
+    assert store.get(id_idle) is None
+    assert store.get(id_new) is not None
+
+    # Past idle TTL (10s) but within extended pending TTL (40s): still retained.
+    pending_state.last_accessed = time.monotonic() - 25.0
+    assert store.get(id_pending) is pending_state
+
+    # Past extended pending TTL (40s): pruned so abandoned tabs cannot leak.
+    pending_state.last_accessed = time.monotonic() - 50.0
+    assert store.get(id_pending) is None
 
 
 def test_reference_fill_service_prunes_finished_ops_only(monkeypatch):

@@ -355,8 +355,14 @@ class ChatAgentService:
         chat_id: str,
     ) -> dict[str, Any]:
         state = chat_session_store.get(chat_id)
-        if not state or state.workspace_session_id != session_id:
-            raise ValueError("Chat session not found. Start a new conversation.")
+        if not state:
+            raise ValueError(
+                "This pending action expired because the chat session timed out or "
+                "the server restarted. Please send your request again — your "
+                "conversation history is preserved."
+            )
+        if state.workspace_session_id != session_id:
+            raise ValueError("Chat session not found.")
         if not state.pending:
             raise ValueError("No pending action to confirm.")
 
@@ -456,8 +462,12 @@ class ChatAgentService:
         when nothing is pending is a no-op.
         """
         state = chat_session_store.get(chat_id)
-        if not state or state.workspace_session_id != session_id:
-            raise ValueError("Chat session not found. Start a new conversation.")
+        if not state:
+            raise ValueError(
+                "This pending action already expired. Your conversation history is preserved."
+            )
+        if state.workspace_session_id != session_id:
+            raise ValueError("Chat session not found.")
 
         state.begin_turn()
         outbound_messages, new_pending = await self._abort_pending(
