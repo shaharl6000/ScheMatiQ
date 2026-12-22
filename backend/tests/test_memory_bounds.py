@@ -1,84 +1,11 @@
-"""Tests for bounded in-memory caches in SessionManager, ChatSessionStore, and ReferenceFillService."""
+"""Tests for bounded in-memory caches in ChatSessionStore and ReferenceFillService."""
 
 from __future__ import annotations
 
 import time
-from typing import Any, Dict, List, Optional
 
-import pytest
-
-from app.models.session import SessionMetadata, SessionStatus, SessionType, VisualizationSession
 from app.services.chat.session_store import ChatSessionState, ChatSessionStore
 from app.services.reference_fill_service import FillOperation, ReferenceFillService
-from app.services.session_manager import SessionManager
-
-
-class _InMemoryStorage:
-    """Minimal sync StorageInterface double for SessionManager cache tests."""
-
-    saves_over_network = False
-
-    def __init__(self) -> None:
-        self.saved: Dict[str, dict] = {}
-        self.reads: List[str] = []
-
-    def save_session_sync(self, session_id: str, data: dict) -> None:
-        self.saved[session_id] = data
-
-    def get_session_sync(self, session_id: str) -> Optional[dict]:
-        self.reads.append(session_id)
-        data = self.saved.get(session_id)
-        return dict(data) if data is not None else None
-
-
-def _make_session(sid: str) -> VisualizationSession:
-    return VisualizationSession(
-        id=sid,
-        type=SessionType.SCHEMATIQ,
-        status=SessionStatus.COMPLETED,
-        metadata=SessionMetadata(source="test"),
-    )
-
-
-def test_session_manager_lru_evicts_oldest_and_rehydrates_from_storage(monkeypatch):
-    storage = _InMemoryStorage()
-    mgr = SessionManager(storage=storage, max_cached_sessions=2)
-
-    s1, s2, s3 = _make_session("s1"), _make_session("s2"), _make_session("s3")
-    mgr.create_session(s1)
-    mgr.create_session(s2)
-    # Touch s1 so s2 becomes least recently used.
-    assert mgr.get_session("s1") is s1
-    mgr.create_session(s3)
-
-    assert set(mgr._sessions.keys()) == {"s1", "s3"}
-    assert "s2" not in mgr._sessions
-
-    # Evicted session transparently re-hydrates from storage.
-    reloaded = mgr.get_session("s2")
-    assert reloaded is not None
-    assert reloaded.id == "s2"
-    assert storage.reads == ["s2"]
-    assert set(mgr._sessions.keys()) == {"s3", "s2"}
-
-
-def test_session_manager_does_not_evict_active_session(monkeypatch):
-    import app.services as services_mod
-
-    storage = _InMemoryStorage()
-    mgr = SessionManager(storage=storage, max_cached_sessions=2)
-    monkeypatch.setattr(
-        services_mod.concurrency_limiter,
-        "is_session_active",
-        lambda sid: sid == "s1",
-    )
-
-    mgr.create_session(_make_session("s1"))
-    mgr.create_session(_make_session("s2"))
-    mgr.create_session(_make_session("s3"))
-
-    # s1 is oldest, but active — s2 must be evicted instead.
-    assert set(mgr._sessions.keys()) == {"s1", "s3"}
 
 
 def test_chat_session_store_lru_eviction():

@@ -1,13 +1,11 @@
 """Session management service."""
 
 import asyncio
-from collections import OrderedDict
 import logging
 import threading
 from typing import Any, Dict, Mapping, Optional, Set
 from datetime import datetime
 
-from app.core.config import SESSION_CACHE_MAX_SIZE
 from app.models.session import VisualizationSession, SessionStatus, SchemaBaseline
 from app.models.modification import CreationMetadata
 from app.storage import get_storage, StorageInterface
@@ -23,52 +21,21 @@ ORPHANABLE_RUNNING_STATUSES = (
 class SessionManager:
     """Manages visualization sessions using storage abstraction."""
 
-    def __init__(
-        self,
-        storage: Optional[StorageInterface] = None,
-        *,
-        max_cached_sessions: Optional[int] = None,
-    ):
+    def __init__(self, storage: Optional[StorageInterface] = None):
         """Initialize session manager.
 
         Args:
             storage: Storage backend instance. If None, uses default from factory.
-            max_cached_sessions: Upper bound on sessions kept in memory (LRU).
-                Evicted sessions are transparently re-hydrated from storage on
-                next access. Defaults to ``SESSION_CACHE_MAX_SIZE``.
         """
         self._storage = storage or get_storage()
-        self._max_cached_sessions = max(
-            1,
-            SESSION_CACHE_MAX_SIZE if max_cached_sessions is None else max_cached_sessions,
-        )
-        # Bounded LRU cache of sessions loaded so far, not a complete mirror of
-        # storage. Sessions are fetched on first access; see get_session.
-        self._sessions: "OrderedDict[str, VisualizationSession]" = OrderedDict()
+        # Cache of sessions loaded so far, not a complete mirror of storage.
+        # Sessions are fetched on first access; see get_session.
+        self._sessions: Dict[str, VisualizationSession] = {}
         self._lock = threading.Lock()
         # Server event loop (set by the app lifespan) and the background session
         # saves still in flight on it; see _save_session.
         self._server_loop: Optional[asyncio.AbstractEventLoop] = None
         self._pending_saves: Set["asyncio.Task[Any]"] = set()
-
-    def _evict_cache_locked(self) -> None:
-        """Evict oldest inactive sessions until cache size is within budget."""
-        if len(self._sessions) <= self._max_cached_sessions:
-            return
-        active_check = None
-        try:
-            from app.services import concurrency_limiter
-
-            active_check = concurrency_limiter.is_session_active
-        except Exception:
-            pass
-
-        for sid in list(self._sessions.keys()):
-            if len(self._sessions) <= self._max_cached_sessions:
-                break
-            if active_check is not None and active_check(sid):
-                continue
-            self._sessions.pop(sid, None)
 
     def bind_server_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         """Let saves made on *loop* run in the background (see _save_session)."""
@@ -118,8 +85,6 @@ class SessionManager:
         with self._lock:
             # Another thread may have cached it first; that copy is equivalent.
             cached = self._sessions.setdefault(session.id, session)
-            self._sessions.move_to_end(session.id)
-            self._evict_cache_locked()
         if reconcile:
             self.reconcile_orphaned_session(cached)
         return cached
@@ -193,8 +158,6 @@ class SessionManager:
         """Create a new session."""
         with self._lock:
             self._sessions[session.id] = session
-            self._sessions.move_to_end(session.id)
-            self._evict_cache_locked()
         self._save_session(session)
         return session.id
 
@@ -202,9 +165,8 @@ class SessionManager:
         """Get session by ID, fetching it from storage on a cache miss."""
         with self._lock:
             cached = self._sessions.get(session_id)
-            if cached is not None:
-                self._sessions.move_to_end(session_id)
-                return cached
+        if cached is not None:
+            return cached
         return self._load_session(session_id)
 
     def update_session(self, session: VisualizationSession):
@@ -212,8 +174,6 @@ class SessionManager:
         session.metadata.last_modified = datetime.now()
         with self._lock:
             self._sessions[session.id] = session
-            self._sessions.move_to_end(session.id)
-            self._evict_cache_locked()
         self._save_session(session)
 
     def delete_session(self, session_id: str) -> bool:

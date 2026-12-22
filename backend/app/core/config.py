@@ -150,7 +150,7 @@ DOCLING_WARM_UP_ON_STARTUP = _env_flag("DOCLING_WARM_UP_ON_STARTUP", default=Fal
 # conversions, releasing its ~1.5GB model weights and any native allocator
 # fragmentation back to the OS. Set to 0 to keep the worker alive indefinitely.
 FIGURE_WORKER_IDLE_TIMEOUT_SECONDS = float(
-    os.environ.get("FIGURE_WORKER_IDLE_TIMEOUT_SECONDS", "300")
+    os.environ.get("FIGURE_WORKER_IDLE_TIMEOUT_SECONDS", "1800")
 )
 # Recycle the Docling worker after this many completed PDF conversions to bound
 # native/PyTorch RSS creep during large upload batches. Set to 0 to disable.
@@ -173,7 +173,6 @@ FIGURE_CAPTION_VERIFICATION_MODEL = os.environ.get(
 
 # ── In-Memory Cache Bounds ─────────────────────────────────────────
 # Keep long-lived processes from accumulating unbounded RAM across sessions.
-SESSION_CACHE_MAX_SIZE = max(1, int(os.environ.get("SESSION_CACHE_MAX_SIZE", "100")))
 CHAT_SESSION_CACHE_MAX_SIZE = max(1, int(os.environ.get("CHAT_SESSION_CACHE_MAX_SIZE", "50")))
 CHAT_SESSION_TTL_SECONDS = float(os.environ.get("CHAT_SESSION_TTL_SECONDS", "3600"))
 MAX_SHARED_EMBEDDING_MODELS = max(1, int(os.environ.get("MAX_SHARED_EMBEDDING_MODELS", "2")))
