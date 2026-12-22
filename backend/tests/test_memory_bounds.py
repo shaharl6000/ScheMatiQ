@@ -91,3 +91,22 @@ def test_reference_fill_service_prunes_finished_ops_only(monkeypatch):
     assert "op-running" in svc._ops
     assert "op-done-1" not in svc._ops
     assert "op-done-2" in svc._ops
+
+
+async def test_confirm_and_cancel_on_expired_chat_return_cleared_pending():
+    """An evicted/expired chat must clear the client's confirmation card instead
+    of raising, so the card cannot get stuck and block re-extraction."""
+    from app.services.chat.agent_service import chat_agent_service
+
+    missing_id = "chat-id-that-is-not-in-the-store"
+
+    confirmed = await chat_agent_service.confirm_pending("w-any", missing_id)
+    assert confirmed["pending_action"] is None
+    assert confirmed["chat_id"] == missing_id
+    assert confirmed["status"] == "complete"
+    assert confirmed["messages"] and confirmed["messages"][0]["kind"] == "text"
+
+    cancelled = await chat_agent_service.cancel_pending("w-any", missing_id)
+    assert cancelled["pending_action"] is None
+    assert cancelled["chat_id"] == missing_id
+    assert cancelled["status"] == "complete"
