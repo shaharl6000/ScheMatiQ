@@ -15,7 +15,7 @@ This step only extracts and stores the data — it does not itself read the imag
 - `backend/app/services/figure_extraction_service.py` — `extract_figures()` / `persist_figures()`: a cached `DocumentConverter` singleton, per-document conversion, and captioned-figure/table extraction
 - `backend/app/services/document_preprocessor.py` — hooked into `preprocess_uploaded_file()` (the single point every upload path funnels through), runs before the original PDF is deleted
 - `backend/app/models/figures.py` — `ExtractedFigure` / `FigureExtractionManifest`
-- `backend/app/core/config.py` — `ENABLE_FIGURE_EXTRACTION`, `DOCLING_ARTIFACTS_PATH`
+- `backend/app/core/config.py` — `ENABLE_FIGURE_EXTRACTION`, `DOCLING_ARTIFACTS_PATH`, `DOCLING_WARM_UP_ON_STARTUP` (default `false` so the ~1.5GB worker starts lazily on the first PDF upload), `FIGURE_WORKER_IDLE_TIMEOUT_SECONDS` (default `1800` — shuts down the idle worker after 30 minutes to free RAM; `0` disables), `FIGURE_WORKER_MAX_JOBS` (default `50` — recycles the worker to bound native/PyTorch RSS growth during large batches; `0` disables)
 - `backend/Dockerfile` — installs `docling` via `requirements.txt`, then prefetches its model weights at build time via `docling-tools models download`
 
 ## Output

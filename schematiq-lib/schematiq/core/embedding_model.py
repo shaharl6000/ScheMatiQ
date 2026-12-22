@@ -73,3 +73,14 @@ def load_sentence_transformer(
     with _LOAD_LOCK:
         with _suppress_transformers_load_noise():
             return SentenceTransformer(model_name, **kwargs)
+
+
+class LazySentenceTransformersUtil:
+    """Defer importing ``sentence_transformers`` (and torch/transformers) until
+    ``cos_sim`` is actually invoked, while keeping ``<mod>.util.cos_sim``
+    monkeypatchable in tests."""
+
+    def cos_sim(self, a: Any, b: Any) -> Any:
+        from sentence_transformers import util as _real_util
+
+        return _real_util.cos_sim(a, b)

@@ -16,8 +16,6 @@ import re
 import json
 import hashlib
 import threading
-from transformers import AutoTokenizer
-import torch
 import tiktoken
 
 from schematiq.core.embedding_model import serialize_if_mps
@@ -211,12 +209,7 @@ class Retriever(ABC):
 # 1. Dense-embedding implementation (identical logic, just subclassed)       #
 ##############################################################################
 
-try:
-    import numpy as np
-    from sentence_transformers import SentenceTransformer, CrossEncoder
-except ImportError:
-    # Delay hard dependency – only needed if you actually instantiate this class
-    SentenceTransformer = None        # type: ignore
+import numpy as np
 
 
 def _split_sentences(text: str) -> List[str]:
@@ -256,11 +249,14 @@ class EmbeddingRetriever(Retriever):
                  passage_words: Optional[int] = None,
                  max_cache_bytes: int = 64 * 1024 * 1024):
         super().__init__()
-        if model is None and SentenceTransformer is None:
-            raise ImportError(
-                "sentence-transformers not installed. "
-                "pip install 'sentence-transformers>=2.5 numpy'"
-            )
+        if model is None:
+            try:
+                import sentence_transformers  # noqa: F401
+            except ImportError as exc:
+                raise ImportError(
+                    "sentence-transformers not installed. "
+                    "pip install 'sentence-transformers>=2.5 numpy'"
+                ) from exc
 
         # Document preprocessing for academic papers
         self.enable_preprocessing = enable_preprocessing
@@ -298,6 +294,9 @@ class EmbeddingRetriever(Retriever):
                 self.batch_size = 2
 
         elif "Qwen" in model_name:
+            from sentence_transformers import CrossEncoder
+            from transformers import AutoTokenizer
+
             self.model = CrossEncoder(model_name, device="cuda", trust_remote_code=True, max_length=8192)
             self.is_cross_encoder = True
             tokenizer = AutoTokenizer.from_pretrained(self.model_name, trust_remote_code=True)
@@ -441,6 +440,8 @@ class EmbeddingRetriever(Retriever):
                         show_progress_bar=False,
                     )
                 )
+            import torch
+
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()  # reclaim reserved-but-unused blocks
         return np.asarray(scores)

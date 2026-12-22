@@ -142,6 +142,19 @@ MAX_DOCUMENTS = int(os.environ.get("MAX_DOCUMENTS", str(
 # Docling (docling-project/docling). Kill-switch for ops if the tool
 # misbehaves in production, without a redeploy.
 ENABLE_FIGURE_EXTRACTION = _env_flag("ENABLE_FIGURE_EXTRACTION", default=True)
+# Pre-loading Docling at server startup keeps ~1.5GB resident 24/7 even when no
+# PDFs are being uploaded. Default to lazy start on first PDF upload; set
+# DOCLING_WARM_UP_ON_STARTUP=true to trade idle RAM for zero cold-start delay.
+DOCLING_WARM_UP_ON_STARTUP = _env_flag("DOCLING_WARM_UP_ON_STARTUP", default=False)
+# Shut down the idle Docling worker process after this many seconds with no PDF
+# conversions, releasing its ~1.5GB model weights and any native allocator
+# fragmentation back to the OS. Set to 0 to keep the worker alive indefinitely.
+FIGURE_WORKER_IDLE_TIMEOUT_SECONDS = float(
+    os.environ.get("FIGURE_WORKER_IDLE_TIMEOUT_SECONDS", "1800")
+)
+# Recycle the Docling worker after this many completed PDF conversions to bound
+# native/PyTorch RSS creep during large upload batches. Set to 0 to disable.
+FIGURE_WORKER_MAX_JOBS = max(0, int(os.environ.get("FIGURE_WORKER_MAX_JOBS", "50")))
 # Optional local path to pre-downloaded Docling model weights (layout +
 # table-structure models), populated at image-build time (see Dockerfile:
 # `docling-tools models download`). Empty/unset lets Docling fall back to its
@@ -157,6 +170,13 @@ ENABLE_FIGURE_CAPTION_VERIFICATION = _env_flag("ENABLE_FIGURE_CAPTION_VERIFICATI
 FIGURE_CAPTION_VERIFICATION_MODEL = os.environ.get(
     "FIGURE_CAPTION_VERIFICATION_MODEL", ModelNames.GEMINI_35_FLASH_LITE
 )
+
+# ── In-Memory Cache Bounds ─────────────────────────────────────────
+# Keep long-lived processes from accumulating unbounded RAM across sessions.
+CHAT_SESSION_CACHE_MAX_SIZE = max(1, int(os.environ.get("CHAT_SESSION_CACHE_MAX_SIZE", "50")))
+CHAT_SESSION_TTL_SECONDS = float(os.environ.get("CHAT_SESSION_TTL_SECONDS", "3600"))
+MAX_SHARED_EMBEDDING_MODELS = max(1, int(os.environ.get("MAX_SHARED_EMBEDDING_MODELS", "2")))
+MAX_SHARED_RETRIEVERS = max(1, int(os.environ.get("MAX_SHARED_RETRIEVERS", "12")))
 
 # ── Research Data Collection (Google Drive) ──────────────────────
 GOOGLE_SERVICE_ACCOUNT_JSON = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "")

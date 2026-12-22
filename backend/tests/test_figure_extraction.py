@@ -1090,3 +1090,121 @@ def test_recover_captions_skips_copy_of_caption_linked_on_same_page():
     leftover = svc._recover_captions([linked, other], [_caption_para("Figure 2. Localization.", 4)])
     assert other["caption"] is None
     assert leftover == []
+
+
+# ---------------------------------------------------------------------------
+# Worker lifecycle: idle shutdown, max-jobs recycling, and lazy ML imports
+# ---------------------------------------------------------------------------
+
+
+class _TrackingFakePool:
+    def __init__(self, outcome):
+        self._outcome = outcome
+        self.shutdown_calls = 0
+        self.killed_procs = 0
+
+        class _FakeProc:
+            def __init__(self, outer):
+                self._outer = outer
+
+            def kill(self):
+                self._outer.killed_procs += 1
+
+        self._processes = {1: _FakeProc(self)}
+
+    def submit(self, fn, *args):
+        return _FakeFuture(self._outcome)
+
+    def shutdown(self, wait=False, cancel_futures=True):
+        self.shutdown_calls += 1
+
+
+def test_figure_worker_idle_shutdown_terminates_pool(monkeypatch, tmp_path):
+    """After _WORKER_IDLE_TIMEOUT_SECONDS with no jobs, the worker pool is
+    killed so its ~1.5GB Docling model weights return to the OS."""
+    import time as _time
+
+    pool = _TrackingFakePool([])
+    monkeypatch.setattr(svc, "_shutting_down", False)
+    monkeypatch.setattr(svc, "_pool", pool)
+    monkeypatch.setattr(svc, "_worker_active_jobs", 0)
+    monkeypatch.setattr(svc, "_worker_completed_jobs", 0)
+    monkeypatch.setattr(svc, "_WORKER_IDLE_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(svc, "_WORKER_MAX_JOBS", 0)
+
+    try:
+        result = svc._convert_isolated(tmp_path / "a.pdf", tmp_path, "a.pdf")
+        assert result == []
+        assert svc._pool is pool
+
+        deadline = _time.monotonic() + 2.0
+        while svc._pool is not None and _time.monotonic() < deadline:
+            _time.sleep(0.02)
+
+        assert svc._pool is None
+        assert pool.killed_procs == 1
+        assert pool.shutdown_calls == 1
+    finally:
+        with svc._pool_state_lock:
+            svc._cancel_idle_timer_locked()
+
+
+def test_figure_worker_idle_callback_skips_active_or_stale_generation(monkeypatch):
+    """An idle timer racing with a new job must not kill an active worker."""
+    pool = _TrackingFakePool([])
+    monkeypatch.setattr(svc, "_pool", pool)
+    monkeypatch.setattr(svc, "_idle_timer_gen", 5)
+    monkeypatch.setattr(svc, "_worker_active_jobs", 1)
+
+    svc._on_worker_idle(5)
+    assert svc._pool is pool
+    assert pool.killed_procs == 0
+
+    monkeypatch.setattr(svc, "_worker_active_jobs", 0)
+    svc._on_worker_idle(4)  # stale generation
+    assert svc._pool is pool
+    assert pool.killed_procs == 0
+
+    svc._on_worker_idle(5)  # matching generation while idle
+    assert svc._pool is None
+    assert pool.killed_procs == 1
+
+
+def test_figure_worker_recycles_after_max_jobs(monkeypatch, tmp_path):
+    """Worker is recycled after _WORKER_MAX_JOBS conversions to bound RSS creep."""
+    pool = _TrackingFakePool([])
+    monkeypatch.setattr(svc, "_shutting_down", False)
+    monkeypatch.setattr(svc, "_pool", pool)
+    monkeypatch.setattr(svc, "_worker_active_jobs", 0)
+    monkeypatch.setattr(svc, "_worker_completed_jobs", 0)
+    monkeypatch.setattr(svc, "_WORKER_IDLE_TIMEOUT_SECONDS", 0.0)
+    monkeypatch.setattr(svc, "_WORKER_MAX_JOBS", 2)
+
+    svc._convert_isolated(tmp_path / "a.pdf", tmp_path, "a.pdf")
+    assert svc._pool is pool
+    assert pool.killed_procs == 0
+
+    svc._convert_isolated(tmp_path / "b.pdf", tmp_path, "b.pdf")
+    assert svc._pool is None
+    assert pool.killed_procs == 1
+    assert pool.shutdown_calls == 1
+
+
+def test_figure_extraction_service_defers_heavy_ml_imports():
+    """Importing figure_extraction_service in the parent process must not load
+    docling, docling_core, or torch."""
+    import subprocess
+    import sys
+
+    backend_dir = Path(__file__).resolve().parents[1]
+    lib_dir = backend_dir.parent / "schematiq-lib"
+    code = (
+        "import sys; "
+        f"sys.path.insert(0, {str(backend_dir)!r}); "
+        f"sys.path.insert(0, {str(lib_dir)!r}); "
+        "import app.services.figure_extraction_service; "
+        "loaded = [m for m in ('docling', 'docling_core', 'torch', 'transformers') if m in sys.modules]; "
+        "assert not loaded, f'unexpected heavy imports: {loaded}'"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr

@@ -71,6 +71,8 @@ REFERENCE_FILL_RETRY_BASE_SECONDS = float(
 )
 _NO_VALUE_SENTINELS = {"", "N/A", "NA", "NONE", "NULL", "UNKNOWN"}
 _MAX_PAGE_ITERATIONS = 200  # safety valve for the row pager
+# Upper bound on completed fill operations retained in memory for status checks.
+_MAX_STORED_OPS = 200
 
 
 def _retrieval_diagnostic(unit: str, context: str) -> str:
@@ -167,6 +169,16 @@ class ReferenceFillService:
         self._tasks: dict[str, asyncio.Task] = {}
         self._client: Any = None
         self._lock = threading.Lock()
+
+    def _prune_finished_ops_locked(self) -> None:
+        """Evict oldest finished operations once _ops exceeds _MAX_STORED_OPS."""
+        if len(self._ops) <= _MAX_STORED_OPS:
+            return
+        for fid in list(self._ops.keys()):
+            if len(self._ops) <= _MAX_STORED_OPS:
+                break
+            if self._ops[fid].status != "running":
+                self._ops.pop(fid, None)
 
     # ---- public API -------------------------------------------------------
 
@@ -267,6 +279,7 @@ class ReferenceFillService:
                     )
             self._ops[fill_id] = op
             self._stop[fill_id] = False
+            self._prune_finished_ops_locked()
 
         task = asyncio.create_task(
             self._run_fill(op, rows, reference_text, column_definition, allowed_values)
@@ -527,6 +540,7 @@ class ReferenceFillService:
             with self._lock:
                 self._stop.pop(op.fill_id, None)
                 self._tasks.pop(op.fill_id, None)
+                self._prune_finished_ops_locked()
 
     # ---- helpers (isolated for testing) -----------------------------------
 

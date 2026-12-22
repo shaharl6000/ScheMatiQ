@@ -1,13 +1,18 @@
 from __future__ import annotations
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import List, Dict, Optional, Any, Sequence
 import json
 import re
 import threading
 
-from sentence_transformers import util
+from schematiq.core.embedding_model import (
+    LazySentenceTransformersUtil,
+    load_sentence_transformer,
+    serialize_if_mps,
+)
 
-from schematiq.core.embedding_model import load_sentence_transformer, serialize_if_mps
+util = LazySentenceTransformersUtil()
 
 # -------------------------------------------------------------------- #
 # Globals                                                              #
@@ -24,8 +29,10 @@ MAX_KEYS_DEFAULT = None         # unlimited unless specified
 # in torch/transformers or downloads model weights, which keeps unrelated imports
 # — tests, CLI tools, the FastAPI app startup — fast and dependency-light.
 _EMB_MODEL = None
-# Non-default models, loaded lazily and cached by name.
-_EMB_MODELS: Dict[str, Any] = {}
+# Non-default models, loaded lazily and cached by name (bounded LRU so distinct
+# model names cannot accumulate unbounded RAM in long-lived servers).
+_MAX_EMB_MODELS = 4
+_EMB_MODELS: "OrderedDict[str, Any]" = OrderedDict()
 # Guards lazy model initialization in _get_emb_model across worker threads.
 _EMB_MODEL_LOCK = threading.Lock()
 
@@ -34,7 +41,8 @@ def _get_emb_model(model_name: Optional[str] = None):
     """Return a shared SentenceTransformer, loading it once on first use.
 
     ``None`` or ``EMB_MODEL_NAME`` returns the default model. Any other name is
-    loaded once and cached, so schemas configured with the same model share it.
+    loaded once and cached (bounded LRU), so schemas configured with the same
+    model share it without unbounded memory growth.
     """
     global _EMB_MODEL
     if model_name is None or model_name == EMB_MODEL_NAME:
@@ -44,14 +52,20 @@ def _get_emb_model(model_name: Optional[str] = None):
                     _EMB_MODEL = load_sentence_transformer(EMB_MODEL_NAME)
         return _EMB_MODEL
 
-    model = _EMB_MODELS.get(model_name)
-    if model is None:
-        with _EMB_MODEL_LOCK:
-            model = _EMB_MODELS.get(model_name)
-            if model is None:
-                model = load_sentence_transformer(model_name)
-                _EMB_MODELS[model_name] = model
-    return model
+    with _EMB_MODEL_LOCK:
+        model = _EMB_MODELS.get(model_name)
+        if model is not None:
+            if isinstance(_EMB_MODELS, OrderedDict):
+                _EMB_MODELS.move_to_end(model_name)
+            return model
+        model = load_sentence_transformer(model_name)
+        _EMB_MODELS[model_name] = model
+        while len(_EMB_MODELS) > _MAX_EMB_MODELS:
+            if isinstance(_EMB_MODELS, OrderedDict):
+                _EMB_MODELS.popitem(last=False)
+            else:
+                _EMB_MODELS.pop(next(iter(_EMB_MODELS)))
+        return model
 
 
 def validate_similarity_threshold(value: Optional[float]) -> Optional[float]:

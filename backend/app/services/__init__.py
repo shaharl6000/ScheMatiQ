@@ -12,7 +12,12 @@ from typing import Any, Dict, Mapping, Optional, Tuple, Union
 from .websocket_manager import WebSocketManager
 from .session_manager import SessionManager
 
-from app.core.config import MAX_CONCURRENT_SESSIONS, SCHEMATIQ_THREAD_POOL_SIZE
+from app.core.config import (
+    MAX_CONCURRENT_SESSIONS,
+    MAX_SHARED_EMBEDDING_MODELS,
+    MAX_SHARED_RETRIEVERS,
+    SCHEMATIQ_THREAD_POOL_SIZE,
+)
 from app.core.exceptions import CapacityExceededError
 from app.core.logging_utils import ContextPropagatingThreadPoolExecutor
 from app.models.schematiq import RetrieverConfig
@@ -119,8 +124,8 @@ async def find_session_data_file(session_id: str) -> Optional[Path]:
 # cache lightweight `EmbeddingRetriever` wrappers (and their per-chunking-config
 # passage embedding cache) per full RetrieverConfig tuple in `_shared_retrievers`
 # (bounded LRU so parameter sweeps evict old wrappers without reloading weights).
-_MAX_SHARED_MODELS = 8
-_MAX_SHARED_RETRIEVERS = 32
+_MAX_SHARED_MODELS = MAX_SHARED_EMBEDDING_MODELS
+_MAX_SHARED_RETRIEVERS = MAX_SHARED_RETRIEVERS
 _shared_embedding_models: "OrderedDict[str, Any]" = OrderedDict()
 _shared_retrievers: "OrderedDict[Tuple[Any, ...], Any]" = OrderedDict()
 _shared_retriever_lock = threading.Lock()

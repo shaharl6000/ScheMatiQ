@@ -355,8 +355,17 @@ class ChatAgentService:
         chat_id: str,
     ) -> dict[str, Any]:
         state = chat_session_store.get(chat_id)
-        if not state or state.workspace_session_id != session_id:
-            raise ValueError("Chat session not found. Start a new conversation.")
+        if not state:
+            # Return a normal response (not an error) so the client clears the
+            # stale confirmation card instead of leaving it stuck on screen.
+            return self._expired_pending_response(
+                chat_id,
+                "This action expired because the chat was idle too long or the "
+                "server restarted, so it was not run. Send your request again to "
+                "continue. Earlier messages in this chat are kept.",
+            )
+        if state.workspace_session_id != session_id:
+            raise ValueError("Chat session not found.")
         if not state.pending:
             raise ValueError("No pending action to confirm.")
 
@@ -456,8 +465,15 @@ class ChatAgentService:
         when nothing is pending is a no-op.
         """
         state = chat_session_store.get(chat_id)
-        if not state or state.workspace_session_id != session_id:
-            raise ValueError("Chat session not found. Start a new conversation.")
+        if not state:
+            # Nothing left to cancel: treat as a successful no-op so the client
+            # clears the card and callers waiting on the cancel are not blocked.
+            return self._expired_pending_response(
+                chat_id,
+                "This action had already expired, so there was nothing to cancel.",
+            )
+        if state.workspace_session_id != session_id:
+            raise ValueError("Chat session not found.")
 
         state.begin_turn()
         outbound_messages, new_pending = await self._abort_pending(
@@ -1169,6 +1185,17 @@ class ChatAgentService:
         them together lets a batch of tool calls (e.g. several update_cell) all run.
         """
         return await self._send_chat_message(state, parts, outbound_messages)
+
+    def _expired_pending_response(self, chat_id: str, content: str) -> dict[str, Any]:
+        """Response for confirm/cancel when the chat state is no longer in memory
+        (idle TTL, LRU eviction, or a restart). ``pending_action`` is None so the
+        client drops its confirmation card."""
+        return {
+            "chat_id": chat_id,
+            "status": "complete",
+            "messages": [self._text_message(content)],
+            "pending_action": None,
+        }
 
     def _text_message(
         self, content: str, *, message_id: Optional[str] = None

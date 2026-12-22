@@ -125,6 +125,29 @@ def test_non_default_models_are_cached_by_name(monkeypatch: pytest.MonkeyPatch) 
     assert schema_mod._get_emb_model(schema_mod.EMB_MODEL_NAME) is sentinel
 
 
+def test_non_default_models_cache_is_lru_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    from collections import OrderedDict
+
+    loaded: List[str] = []
+
+    def _fake_load(name: str) -> object:
+        loaded.append(name)
+        return object()
+
+    monkeypatch.setattr(schema_mod, "load_sentence_transformer", _fake_load)
+    monkeypatch.setattr(schema_mod, "_EMB_MODELS", OrderedDict())
+    monkeypatch.setattr(schema_mod, "_MAX_EMB_MODELS", 2)
+
+    m1 = schema_mod._get_emb_model("model-a")
+    schema_mod._get_emb_model("model-b")
+    # Touch model-a so model-b becomes LRU.
+    assert schema_mod._get_emb_model("model-a") is m1
+    schema_mod._get_emb_model("model-c")
+
+    assert list(schema_mod._EMB_MODELS.keys()) == ["model-a", "model-c"]
+    assert loaded == ["model-a", "model-b", "model-c"]
+
+
 def test_parsed_llm_schema_gets_settings_before_prune(embed_calls: List[tuple]) -> None:
     raw = json.dumps(
         {
