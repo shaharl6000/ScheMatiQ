@@ -40,28 +40,37 @@ from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Literal, Optional, Tuple
-
-from docling.datamodel.backend_options import ThreadedDoclingParseBackendOptions
-from docling.datamodel.base_models import InputFormat
-from docling.datamodel.pipeline_options import PdfPipelineOptions
-from docling.document_converter import DocumentConverter, PdfFormatOption
-from docling_core.types.doc import BoundingBox, CoordOrigin, PictureItem, TableItem
+from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Tuple
 
 from app.core.config import (
     DOCLING_ARTIFACTS_PATH,
     ENABLE_FIGURE_CAPTION_VERIFICATION,
     ENABLE_FIGURE_EXTRACTION,
     FIGURE_CAPTION_VERIFICATION_MODEL,
+    FIGURE_WORKER_IDLE_TIMEOUT_SECONDS,
+    FIGURE_WORKER_MAX_JOBS,
 )
 from app.models.figures import ExtractedFigure, FigureExtractionManifest
 
+if TYPE_CHECKING:
+    from docling.document_converter import DocumentConverter
+    from docling_core.types.doc import BoundingBox
+
 logger = logging.getLogger(__name__)
+
+# Lazily resolved inside _build_figure_records() so importing this module in the
+# parent uvicorn process (which delegates Docling to a spawn worker) never pulls
+# docling / docling_core / torch (~320MB) into parent RAM. Exposed at module
+# scope so unit tests can monkeypatch PictureItem / TableItem directly.
+PictureItem: Any = None
+TableItem: Any = None
 
 # Run Docling in a crash-isolated worker process. Off only for tests that
 # inject a fake in-process converter.
 ISOLATE_FIGURE_EXTRACTION = os.environ.get("ISOLATE_FIGURE_EXTRACTION", "1") != "0"
 _WORKER_TIMEOUT_SECONDS = float(os.environ.get("FIGURE_EXTRACTION_TIMEOUT_SECONDS", "600"))
+_WORKER_IDLE_TIMEOUT_SECONDS = FIGURE_WORKER_IDLE_TIMEOUT_SECONDS
+_WORKER_MAX_JOBS = FIGURE_WORKER_MAX_JOBS
 # A native crash is intermittent on the same PDF, so one retry often succeeds.
 _WORKER_ATTEMPTS = 2
 
@@ -89,6 +98,11 @@ _converter_resolved = False
 
 
 def _build_converter() -> DocumentConverter:
+    from docling.datamodel.backend_options import ThreadedDoclingParseBackendOptions
+    from docling.datamodel.base_models import InputFormat
+    from docling.datamodel.pipeline_options import PdfPipelineOptions
+    from docling.document_converter import DocumentConverter, PdfFormatOption
+
     pipeline_options = PdfPipelineOptions()
     pipeline_options.images_scale = _IMAGES_SCALE
     pipeline_options.generate_picture_images = True
@@ -169,6 +183,8 @@ def warm_up_converter() -> None:
 def load_converter_models() -> bool:
     """Build the converter and initialize its PDF pipeline in this process.
     Returns whether the models loaded. Never raises."""
+    from docling.datamodel.base_models import InputFormat
+
     started = time.monotonic()
     converter = _get_doc_converter()
     if converter is None:
@@ -232,6 +248,11 @@ def _merge_adjacent_pictures(candidates: list) -> dict:
 
     pictures = [c for c in candidates if c["label"] == "Figure"]
     pages = {c["page_no"] for c in pictures}
+    if not pages:
+        return merge_bbox
+
+    from docling_core.types.doc import BoundingBox
+
     for page_no in pages:
         page_pics = [c for c in pictures if c["page_no"] == page_no]
         captioned = [c for c in page_pics if c["caption"]]
@@ -360,6 +381,7 @@ def _read_pdf_layout(pdf_path: Path, page_heights: Dict[int, float]) -> Tuple[li
     lists are empty if PyMuPDF is unavailable or the PDF can't be read."""
     try:
         import pymupdf
+        from docling_core.types.doc import BoundingBox, CoordOrigin
     except ImportError:
         return [], []
     captions, images = [], []
@@ -442,12 +464,23 @@ def _build_figure_records(
     failed to link (_recover_captions); with pdf_path, a caption paragraph no
     region claims gets an embedded image Docling missed.
     """
+    picture_cls, table_cls = PictureItem, TableItem
+    if picture_cls is None or table_cls is None:
+        from docling_core.types.doc import (
+            PictureItem as _DoclingPictureItem,
+            TableItem as _DoclingTableItem,
+        )
+        if picture_cls is None:
+            picture_cls = _DoclingPictureItem
+        if table_cls is None:
+            table_cls = _DoclingTableItem
+
     candidates = []
     caption_texts = []
     for element, _level in document.iterate_items():
-        if isinstance(element, PictureItem):
+        if isinstance(element, picture_cls):
             label: Literal["Figure", "Table"] = "Figure"
-        elif isinstance(element, TableItem):
+        elif isinstance(element, table_cls):
             label = "Table"
         else:
             text = getattr(element, "text", None)
@@ -775,12 +808,73 @@ def _sweep_stale_staging_dirs(staging_root: Path) -> None:
 # ---------------------------------------------------------------------------
 
 # _pool_lock serializes conversions (held for a whole PDF). _pool_state_lock
-# only guards creating/dropping _pool and _shutting_down, so shutdown can kill
-# the worker while a conversion or warm-up holds _pool_lock.
+# only guards creating/dropping _pool, _shutting_down, and the idle timer, so
+# shutdown or idle expiry can kill the worker without waiting on _pool_lock.
+# Lock ordering is always _pool_lock -> _pool_state_lock (never the reverse).
 _pool_lock = threading.Lock()
 _pool_state_lock = threading.Lock()
 _pool: Optional[ProcessPoolExecutor] = None
 _shutting_down = False
+_idle_timer: Optional[threading.Timer] = None
+_idle_timer_gen: int = 0
+_worker_active_jobs: int = 0
+_worker_completed_jobs: int = 0
+
+
+def _terminate_pool(pool: Optional[ProcessPoolExecutor]) -> None:
+    """Kill worker processes and tear down a detached ProcessPoolExecutor."""
+    if pool is None:
+        return
+    for proc in list((getattr(pool, "_processes", None) or {}).values()):
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    try:
+        pool.shutdown(wait=False, cancel_futures=True)
+    except Exception:
+        pass
+
+
+def _cancel_idle_timer_locked() -> None:
+    global _idle_timer, _idle_timer_gen
+    _idle_timer_gen += 1
+    if _idle_timer is not None:
+        _idle_timer.cancel()
+        _idle_timer = None
+
+
+def _on_worker_idle(expected_gen: int) -> None:
+    """Shut down the Docling worker after inactivity to release its ~1.5GB RAM."""
+    global _pool, _idle_timer, _worker_completed_jobs
+    with _pool_state_lock:
+        if expected_gen != _idle_timer_gen or _worker_active_jobs > 0 or _pool is None:
+            return
+        pool, _pool = _pool, None
+        _idle_timer = None
+        _worker_completed_jobs = 0
+    logger.info(
+        "Docling worker idle for %.0fs; shutting down to free memory",
+        _WORKER_IDLE_TIMEOUT_SECONDS,
+    )
+    _terminate_pool(pool)
+
+
+def _schedule_idle_timer_locked() -> None:
+    global _idle_timer, _idle_timer_gen
+    _cancel_idle_timer_locked()
+    if (
+        _pool is None
+        or _shutting_down
+        or _worker_active_jobs > 0
+        or _WORKER_IDLE_TIMEOUT_SECONDS <= 0
+    ):
+        return
+    gen = _idle_timer_gen
+    timer = threading.Timer(_WORKER_IDLE_TIMEOUT_SECONDS, _on_worker_idle, args=(gen,))
+    timer.daemon = True
+    _idle_timer = timer
+    timer.start()
 
 
 def _get_pool() -> ProcessPoolExecutor:
@@ -815,12 +909,16 @@ def _warm_up_worker() -> None:
     """Start the worker process and load Docling's models in it. Holds
     _pool_lock so a first upload waits for the warm-up instead of its timeout
     counting the model load. Never raises."""
+    global _worker_active_jobs
     from app.core.figure_worker import warm_up
 
     started = time.monotonic()
     with _pool_lock:
-        if _shutting_down:
-            return
+        with _pool_state_lock:
+            if _shutting_down:
+                return
+            _worker_active_jobs += 1
+            _cancel_idle_timer_locked()
         try:
             loaded = _get_pool().submit(warm_up).result(timeout=_WORKER_TIMEOUT_SECONDS)
         except Exception as e:
@@ -828,6 +926,10 @@ def _warm_up_worker() -> None:
                 logger.warning("Docling worker warm-up failed; models will load on first upload: %s", e)
             _discard_pool()
             return
+        finally:
+            with _pool_state_lock:
+                _worker_active_jobs = max(0, _worker_active_jobs - 1)
+                _schedule_idle_timer_locked()
     if loaded:
         logger.info("Docling worker ready in %.1fs", time.monotonic() - started)
     else:
@@ -847,58 +949,81 @@ def shutdown_worker() -> None:
 
 def _discard_pool() -> None:
     """Kill the worker (crashed or hung) so the next call starts a fresh one."""
-    global _pool
+    global _pool, _worker_completed_jobs
     with _pool_state_lock:
+        _cancel_idle_timer_locked()
+        _worker_completed_jobs = 0
         pool, _pool = _pool, None
-    if pool is None:
-        return
-    for proc in list((getattr(pool, "_processes", None) or {}).values()):
-        try:
-            proc.kill()
-        except Exception:
-            pass
-    try:
-        pool.shutdown(wait=False, cancel_futures=True)
-    except Exception:
-        pass
+    _terminate_pool(pool)
 
 
 def _convert_isolated(pdf_path: Path, tmp_dir: Path, source_document: str) -> List[ExtractedFigure]:
     """Run Docling for one PDF in the worker process. Raises on failure.
 
     Serialized by _pool_lock so the timeout measures this PDF only, and so
-    at most one Docling instance (~1.5GB) is resident at a time.
+    at most one Docling instance (~1.5GB) is resident at a time. The worker is
+    shut down after _WORKER_IDLE_TIMEOUT_SECONDS of inactivity and recycled
+    after _WORKER_MAX_JOBS conversions to bound native/PyTorch RSS growth.
     """
+    global _worker_active_jobs, _worker_completed_jobs, _pool
     from app.core.figure_worker import convert_pdf_figures
 
     last_error: Optional[BaseException] = None
     with _pool_lock:
-        for attempt in range(1, _WORKER_ATTEMPTS + 1):
-            future = _get_pool().submit(
-                convert_pdf_figures, str(pdf_path), str(tmp_dir), source_document
-            )
-            try:
-                records = future.result(timeout=_WORKER_TIMEOUT_SECONDS)
-                return [ExtractedFigure.model_validate(r) for r in records]
-            except BrokenProcessPool as e:
-                logger.warning(
-                    "Docling worker crashed on %s (attempt %d/%d); restarting worker",
-                    pdf_path.name, attempt, _WORKER_ATTEMPTS,
+        with _pool_state_lock:
+            _worker_active_jobs += 1
+            _cancel_idle_timer_locked()
+        pool_to_recycle: Optional[ProcessPoolExecutor] = None
+        completed_ok = False
+        try:
+            for attempt in range(1, _WORKER_ATTEMPTS + 1):
+                future = _get_pool().submit(
+                    convert_pdf_figures, str(pdf_path), str(tmp_dir), source_document
                 )
-                _discard_pool()
-                last_error = e
-            except FutureTimeoutError as e:
-                logger.warning(
-                    "Docling timed out after %.0fs on %s; killing worker, skipping figures",
-                    _WORKER_TIMEOUT_SECONDS, pdf_path.name,
+                try:
+                    records = future.result(timeout=_WORKER_TIMEOUT_SECONDS)
+                    completed_ok = True
+                    return [ExtractedFigure.model_validate(r) for r in records]
+                except BrokenProcessPool as e:
+                    logger.warning(
+                        "Docling worker crashed on %s (attempt %d/%d); restarting worker",
+                        pdf_path.name, attempt, _WORKER_ATTEMPTS,
+                    )
+                    _discard_pool()
+                    last_error = e
+                except FutureTimeoutError as e:
+                    logger.warning(
+                        "Docling timed out after %.0fs on %s; killing worker, skipping figures",
+                        _WORKER_TIMEOUT_SECONDS, pdf_path.name,
+                    )
+                    _discard_pool()
+                    raise RuntimeError(
+                        f"figure extraction timed out after {_WORKER_TIMEOUT_SECONDS:.0f}s"
+                    ) from e
+            raise RuntimeError(
+                f"Docling worker crashed {_WORKER_ATTEMPTS} times on this PDF"
+            ) from last_error
+        finally:
+            with _pool_state_lock:
+                _worker_active_jobs = max(0, _worker_active_jobs - 1)
+                if completed_ok:
+                    _worker_completed_jobs += 1
+                if (
+                    _WORKER_MAX_JOBS > 0
+                    and _worker_completed_jobs >= _WORKER_MAX_JOBS
+                    and _pool is not None
+                ):
+                    _cancel_idle_timer_locked()
+                    _worker_completed_jobs = 0
+                    pool_to_recycle, _pool = _pool, None
+                else:
+                    _schedule_idle_timer_locked()
+            if pool_to_recycle is not None:
+                logger.info(
+                    "Recycling Docling worker after %d conversions to bound memory",
+                    _WORKER_MAX_JOBS,
                 )
-                _discard_pool()
-                raise RuntimeError(
-                    f"figure extraction timed out after {_WORKER_TIMEOUT_SECONDS:.0f}s"
-                ) from e
-    raise RuntimeError(
-        f"Docling worker crashed {_WORKER_ATTEMPTS} times on this PDF"
-    ) from last_error
+                _terminate_pool(pool_to_recycle)
 
 
 def extract_figures(pdf_path: Path, documents_dir: Path, *, source_document: str) -> Optional[_FigureBuildResult]:

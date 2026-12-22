@@ -57,7 +57,7 @@ from app.core.config import (
     ALLOWED_ORIGINS, DEFAULT_HOST, DEFAULT_PORT,
     HEALTH_CHECK_MESSAGE, API_ROOT_MESSAGE,
     MAX_CONCURRENT_SESSIONS, SCHEMATIQ_THREAD_POOL_SIZE,
-    DEVELOPER_MODE,
+    DEVELOPER_MODE, DOCLING_WARM_UP_ON_STARTUP,
 )
 
 # Initialize schematiq-lib global config
@@ -83,13 +83,17 @@ def _shutdown_docling_worker() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Load Docling's models in the background as soon as the server starts, so
-    # the first PDF upload doesn't pay the model-load time inside its request.
-    # Not awaited: startup (and /health) must not wait on it.
+    # Docling's layout/table models take ~1.5GB of RAM, so warm-up is opt-in
+    # (DOCLING_WARM_UP_ON_STARTUP=true). By default the worker starts lazily on
+    # the first PDF upload and shuts down again after an idle timeout.
     # Orphaned PROCESSING/SCHEMA_READY sessions are reconciled lazily on first
     # load in SessionManager._load_session to avoid reading every session from
     # cloud storage at startup.
-    warm_up = asyncio.create_task(asyncio.to_thread(_warm_up_docling))
+    warm_up = (
+        asyncio.create_task(asyncio.to_thread(_warm_up_docling))
+        if DOCLING_WARM_UP_ON_STARTUP
+        else None
+    )
     # Session saves made on this loop run in the background (they must not
     # block it on a network upload); flush them before the process exits.
     from app.services import session_manager
@@ -97,7 +101,8 @@ async def lifespan(app: FastAPI):
     session_manager.bind_server_loop(asyncio.get_running_loop())
     yield
     await session_manager.flush_pending_saves()
-    warm_up.cancel()
+    if warm_up is not None:
+        warm_up.cancel()
     # Cancelling the task does not stop its thread; killing the worker does
     # (a warm-up blocked on it fails at once), so shutdown doesn't wait on it.
     _shutdown_docling_worker()

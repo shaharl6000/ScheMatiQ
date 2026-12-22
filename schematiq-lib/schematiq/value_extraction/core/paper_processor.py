@@ -122,7 +122,9 @@ from schematiq.core.llm_backends import (
     ConsecutiveFailureBreaker, LLMInterface, _is_missing_cache_error, is_outage_error,
     should_abort_run,
 )
-from sentence_transformers import util as st_util
+from schematiq.core.embedding_model import LazySentenceTransformersUtil
+
+st_util = LazySentenceTransformersUtil()
 from schematiq.core.llm_call_tracker import LLMCallTracker
 from schematiq.core import utils
 from schematiq.value_extraction.core import debug_dumps
