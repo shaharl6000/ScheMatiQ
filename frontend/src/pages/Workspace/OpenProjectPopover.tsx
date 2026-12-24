@@ -152,7 +152,7 @@ export function OpenProjectPopover({
           <FolderOpen size={15} aria-hidden="true" />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="end" sideOffset={6} className="w-80 p-2 space-y-2">
+      <PopoverContent align="end" sideOffset={6} className="w-80 max-w-[calc(100vw-1rem)] p-2 space-y-2">
         {/* Import from computer */}
         <button
           type="button"
