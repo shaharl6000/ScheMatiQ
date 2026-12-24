@@ -104,6 +104,9 @@ describe('SpreadsheetChrome minimal (Start Hub) header', () => {
     for (const label of expectedLabels) {
       expect(container.querySelector(`[aria-label="${label}"]`)).not.toBeNull();
     }
+
+    const arxivLink = container.querySelector<HTMLAnchorElement>('[aria-label="arXiv paper"]');
+    expect(arxivLink?.getAttribute('href')).toBe('https://arxiv.org/abs/2604.09237');
   });
 
   it('keeps minimal-chrome brand name and top-right links visible on mobile in Workspace.css', () => {
