@@ -36,10 +36,16 @@ RUN rm /etc/nginx/conf.d/default.conf
 COPY --from=builder /app/build /usr/share/nginx/html
 
 # Create nginx config
-RUN printf 'server {\n\
+RUN printf 'map $sent_http_content_type $expires {\n\
+    default    off;\n\
+    ~text/html -1;\n\
+}\n\
+server {\n\
     listen 8080;\n\
     root /usr/share/nginx/html;\n\
     index index.html;\n\
+    # Revalidate HTML (index.html / SPA routes) via ETag on every navigation so deploys take effect immediately.\n\
+    expires $expires;\n\
     # Security headers (OWASP Secure Headers Project). always keeps them on error responses too.\n\
     add_header X-Content-Type-Options "nosniff" always;\n\
     add_header Content-Security-Policy "frame-ancestors \047none\047" always;\n\
@@ -48,7 +54,7 @@ RUN printf 'server {\n\
     location / {\n\
         try_files $uri $uri/ /index.html;\n\
     }\n\
-}\n' > /etc/nginx/conf.d/default.conf
+}\n' > /etc/nginx/conf.d/default.conf && nginx -t
 
 EXPOSE 8080
 
