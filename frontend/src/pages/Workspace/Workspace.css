@@ -2338,12 +2338,6 @@
   }
 }
 
-@media (max-width: 340px) {
-  .starthub-docs-clause {
-    white-space: normal;
-  }
-}
-
 @keyframes starthub-fade-slide {
   from {
     opacity: 0;
@@ -2367,7 +2361,7 @@
   align-items: baseline;
   gap: 0.26em;
   vertical-align: baseline;
-  max-width: min(100%, 860px);
+  max-width: min(90vw, 860px);
   padding: 0.02em 0.14em 0.06em;
   margin: 0 0.08em;
   border: 0;
@@ -2383,7 +2377,7 @@
 
 .starthub-sentence[data-stacked="true"] .starthub-question-slot {
   width: fit-content;
-  max-width: min(100%, 680px);
+  max-width: min(90vw, 680px);
   font-size: max(1.0625rem, calc(var(--starthub-hero-size) * var(--starthub-font-scale, 1)));
   letter-spacing: calc(-0.012em - 0.023em * var(--starthub-font-scale, 1));
   transition:

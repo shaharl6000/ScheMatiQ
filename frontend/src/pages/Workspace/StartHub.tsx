@@ -860,7 +860,7 @@ export function StartHub({
                 // Without an API key the click stays enabled so it can explain why
                 // nothing starts; with one, it waits for a current estimate (or retries a failed one).
                 disabled={creating || (hasApiKey && !estimateError && (estimating || !estimate))}
-                className="h-12 max-w-full px-8 rounded-xl text-sm font-semibold gap-2 shadow-md shadow-primary/20"
+                className="h-12 px-8 rounded-xl text-sm font-semibold gap-2 shadow-md shadow-primary/20"
               >
                 {creating ? (
                   <>
