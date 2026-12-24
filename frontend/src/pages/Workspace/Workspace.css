@@ -1583,24 +1583,24 @@
 }
 
 @media (max-width: 900px) {
-  .workspace-chrome {
+  .workspace-chrome:not([data-minimal="true"]) {
     height: 96px;
   }
 
-  .workspace-chrome-titlebar {
+  .workspace-chrome:not([data-minimal="true"]) .workspace-chrome-titlebar {
     height: 58px;
     grid-template-columns: auto minmax(120px, 1fr);
   }
 
-  .workspace-file-mark-name {
+  .workspace-chrome:not([data-minimal="true"]) .workspace-file-mark-name {
     display: none;
   }
 
-  .workspace-chrome-links {
+  .workspace-chrome:not([data-minimal="true"]) .workspace-chrome-links {
     display: none;
   }
 
-  .workspace-menu-row {
+  .workspace-chrome:not([data-minimal="true"]) .workspace-menu-row {
     grid-column: 1 / -1;
   }
 
@@ -2234,6 +2234,42 @@
   align-items: center;
   justify-content: space-between;
   padding: 0 16px;
+}
+
+.workspace-chrome[data-minimal="true"] .workspace-chrome-links {
+  flex-shrink: 0;
+}
+
+@media (max-width: 420px) {
+  .workspace-chrome[data-minimal="true"] .workspace-chrome-titlebar {
+    padding: 0 10px;
+    gap: 4px;
+  }
+
+  .workspace-chrome[data-minimal="true"] .workspace-file-mark {
+    padding: 0 4px 0 2px;
+    gap: 5px;
+  }
+
+  .workspace-chrome[data-minimal="true"] .workspace-file-mark-name {
+    font-size: 14px;
+  }
+
+  .workspace-chrome[data-minimal="true"] .workspace-chrome-links {
+    gap: 1px;
+    padding-right: 0;
+  }
+}
+
+@media (max-width: 360px) {
+  .workspace-chrome[data-minimal="true"] .workspace-chrome-titlebar {
+    padding: 0 8px;
+  }
+
+  .workspace-chrome[data-minimal="true"] .workspace-chrome-link {
+    width: 24px;
+    height: 24px;
+  }
 }
 
 /* Full-canvas Start Hub (Minimal Living Sentence Interface) */
