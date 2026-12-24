@@ -2276,6 +2276,7 @@
 .workspace-start-hub {
   height: 100%;
   width: 100%;
+  overflow-x: hidden;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -2322,6 +2323,19 @@
 
 .starthub-docs-clause {
   white-space: nowrap;
+}
+
+/* Below ~520px the 1.75rem (28px) hero floor makes the nowrap
+   "Structure [↑ your documents]" clause (~395px) wider than a 360-390px phone
+   viewport, clipping the left edge and triggering a horizontal scrollbar. */
+@media (max-width: 520px) {
+  .starthub-sentence {
+    --starthub-hero-size: clamp(16px, 5.5vw, 1.75rem);
+    font-size: max(
+      clamp(14px, 4.2vw, 1.35rem),
+      calc(var(--starthub-hero-size) * var(--starthub-font-scale, 1))
+    );
+  }
 }
 
 @keyframes starthub-fade-slide {

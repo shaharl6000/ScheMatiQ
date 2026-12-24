@@ -1,3 +1,5 @@
+import fs from 'fs';
+import path from 'path';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
@@ -122,5 +124,14 @@ describe('StartHub dynamic sentence font scaling', () => {
 
     expect(heading!.style.getPropertyValue('--starthub-font-scale')).toBe('1');
     expect(heading!.getAttribute('data-stacked')).toBeNull();
+  });
+
+  it('prevents horizontal overflow and scales hero sentence down on narrow mobile viewports', () => {
+    const css = fs.readFileSync(path.join(__dirname, 'Workspace.css'), 'utf8');
+    const startHubRule = css.match(/\.workspace-start-hub\s*\{([\s\S]*?)\n\}/);
+    expect(startHubRule).not.toBeNull();
+    expect(startHubRule![1]).toContain('overflow-x: hidden;');
+
+    expect(css).toMatch(/@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?--starthub-hero-size:\s*clamp\(16px,\s*5\.5vw,\s*1\.75rem\)/);
   });
 });

@@ -626,7 +626,7 @@ export function StartHub({
                 </button>
               </PopoverTrigger>
 
-              <PopoverContent align="center" sideOffset={10} className="w-[340px] sm:w-[380px] p-3.5 space-y-3">
+              <PopoverContent align="center" sideOffset={10} className="w-[340px] sm:w-[380px] max-w-[calc(100vw-1.5rem)] p-3.5 space-y-3">
                 {showCloudOption && (
                   <div className="inline-flex w-full rounded-md border bg-muted/40 p-0.5 text-xs">
                     <button
