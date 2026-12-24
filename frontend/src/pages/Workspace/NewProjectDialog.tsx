@@ -440,7 +440,7 @@ export function NewProjectDialog({ open, onOpenChange, onCreated }: NewProjectDi
               <span>Demo Video</span>
             </a>
             <a
-              href="https://arxiv.org/pdf/2604.09237"
+              href="https://arxiv.org/abs/2604.09237"
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-2 px-4 py-1 rounded-full bg-[#363636] hover:bg-[#2b2b2b] text-white text-xs transition-all duration-300 shadow-sm hover:shadow-lg hover:-translate-y-0.5"

@@ -263,7 +263,7 @@ export function SpreadsheetChrome({
             <i className="fa-brands fa-youtube"></i>
           </a>
           <a
-            href="https://arxiv.org/pdf/2604.09237"
+            href="https://arxiv.org/abs/2604.09237"
             target="_blank"
             rel="noopener noreferrer"
             className="workspace-chrome-link"
