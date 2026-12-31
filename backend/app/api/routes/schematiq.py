@@ -6,7 +6,12 @@ import json
 from datetime import datetime
 from pathlib import Path
 from app.core.background_tasks import spawn_background
-from app.core.config import DEFAULT_DATA_DIR, DEFAULT_SCHEMATIQ_WORK_DIR
+from app.core.config import (
+    DEFAULT_DATA_DIR,
+    DEFAULT_SCHEMATIQ_WORK_DIR,
+    ENABLE_FIGURE_CAPTION_VERIFICATION,
+    FIGURE_CAPTION_VERIFICATION_MODEL,
+)
 from typing import Any, List, Optional
 from fastapi import APIRouter, HTTPException, BackgroundTasks, Query, Depends
 from app.core.rate_limit import limit_llm_runs
@@ -26,7 +31,12 @@ from app.services.export_service import (
     export_schematiq_schema_json,
 )
 
-from schematiq.core.cost_estimator import estimate_from_config
+from app.services.pipeline.llm_factory import enforce_release_llm_config
+from schematiq.core.cost_estimator import (
+    estimate_figures_from_file,
+    estimate_from_config,
+    estimate_tokens_from_file_size,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -96,6 +106,34 @@ def _load_documents_from_path(resolved_path: Path) -> List[str]:
             except Exception:
                 pass
     return documents
+
+
+def _load_documents_and_figure_counts(
+    resolved_path: Path,
+    include_figures: bool = False,
+) -> tuple[List[str], List[int]]:
+    """Load text documents and (optionally) their extracted figure counts."""
+    documents: List[str] = []
+    figure_counts: List[int] = []
+    figures_root = resolved_path / "figures"
+    for doc_file in sorted(resolved_path.iterdir()):
+        if doc_file.is_file() and doc_file.suffix in ['.txt', '.md']:
+            try:
+                content = doc_file.read_text(encoding='utf-8')
+                documents.append(content)
+                count = 0
+                if include_figures:
+                    manifest_path = figures_root / doc_file.stem / "manifest.json"
+                    if manifest_path.is_file():
+                        try:
+                            manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+                            count = len(manifest.get("figures", []))
+                        except Exception:
+                            count = 0
+                figure_counts.append(count)
+            except Exception:
+                pass
+    return documents, figure_counts
 
 
 def _convert_estimate_result(result) -> CostEstimate:
@@ -192,8 +230,10 @@ async def estimate_schematiq_cost(session_id: str):
         with open(config_file) as f:
             config_data = json.load(f)
         
-        # Load documents for token counting
-        documents = []
+        # Load documents (and extracted figure counts when enabled) for estimation
+        documents: List[str] = []
+        figure_counts: List[int] = []
+        figures_enabled = bool(config_data.get("enable_figure_extraction", False))
         docs_path = config_data.get("docs_path")
         
         if docs_path:
@@ -201,15 +241,39 @@ async def estimate_schematiq_cost(session_id: str):
             for path in paths:
                 resolved = _resolve_docs_path(path, session_id)
                 if resolved:
-                    documents.extend(_load_documents_from_path(resolved))
+                    docs, figs = _load_documents_and_figure_counts(
+                        resolved, include_figures=figures_enabled
+                    )
+                    documents.extend(docs)
+                    figure_counts.extend(figs)
         
         # Also check for uploaded documents in data directory
         upload_dir = pending_docs_dir(Path(DEFAULT_DATA_DIR) / session_id)
         if upload_dir.exists() and not documents:
-            documents.extend(_load_documents_from_path(upload_dir))
-        
-        # Run the estimation
-        result = estimate_from_config(documents, config_data)
+            docs, figs = _load_documents_and_figure_counts(
+                upload_dir, include_figures=figures_enabled
+            )
+            documents.extend(docs)
+            figure_counts.extend(figs)
+
+        # Price the models that will actually execute (respecting release mode)
+        est_config = dict(config_data)
+        if "schema_creation_backend" in est_config:
+            est_config["schema_creation_backend"] = enforce_release_llm_config(
+                est_config["schema_creation_backend"], is_schema_creation=True
+            )
+        if "value_extraction_backend" in est_config:
+            est_config["value_extraction_backend"] = enforce_release_llm_config(
+                est_config["value_extraction_backend"], is_schema_creation=False
+            )
+
+        # Run the estimation (upload-time caption verification already completed)
+        result = estimate_from_config(
+            documents,
+            est_config,
+            figure_counts=figure_counts if figures_enabled else None,
+            include_caption_verification=False,
+        )
         return _convert_estimate_result(result)
         
     except HTTPException:
@@ -227,41 +291,57 @@ async def estimate_schematiq_cost_preview(request: CostEstimateRequest):
     """
     try:
         config = request.config
-        
-        # Convert Pydantic model to dict for the estimator
+
+        schema_backend = enforce_release_llm_config(
+            {
+                "provider": config.schema_creation_backend.provider,
+                "model": config.schema_creation_backend.model,
+                "max_output_tokens": config.schema_creation_backend.max_output_tokens,
+                "temperature": config.schema_creation_backend.temperature,
+            },
+            is_schema_creation=True,
+        )
+        value_backend = enforce_release_llm_config(
+            {
+                "provider": config.value_extraction_backend.provider,
+                "model": config.value_extraction_backend.model,
+                "max_output_tokens": config.value_extraction_backend.max_output_tokens,
+                "temperature": config.value_extraction_backend.temperature,
+            },
+            is_schema_creation=False,
+        )
+
+        # Convert Pydantic model to dict for the estimator.
+        # Mirror config_handler.py: omit retriever when config.retriever is None
+        # so schema discovery is priced for full-document input when no retriever runs.
         config_data = {
             "query": config.query,
             "docs_path": config.docs_path,
             "documents_batch_size": config.documents_batch_size,
             "skip_value_extraction": config.skip_value_extraction,
             "enable_figure_extraction": config.enable_figure_extraction,
-            "schema_creation_backend": {
-                "provider": config.schema_creation_backend.provider,
-                "model": config.schema_creation_backend.model,
-                "max_output_tokens": config.schema_creation_backend.max_output_tokens,
-            },
-            "value_extraction_backend": {
-                "provider": config.value_extraction_backend.provider,
-                "model": config.value_extraction_backend.model,
-                "max_output_tokens": config.value_extraction_backend.max_output_tokens,
-            },
-            "retriever": {
-                "k": config.retriever.k if config.retriever else 8
-            },
+            "schema_creation_backend": schema_backend,
+            "value_extraction_backend": value_backend,
+            "retriever": {"k": config.retriever.k} if config.retriever else {},
             "initial_schema": [col.model_dump() for col in config.initial_schema] if config.initial_schema else []
         }
         
         # Load documents for token counting
         documents = []
         document_token_counts = None
+        figure_counts = None
         
-        # Check if uploaded file info was provided (estimate from size)
+        # Check if uploaded file info was provided (estimate from file type + size)
         if request.uploaded_files and len(request.uploaded_files) > 0:
-            # Estimate tokens from file sizes: ~4 bytes per token for English text
             document_token_counts = [
-                max(1, file_info.size // 4)
+                estimate_tokens_from_file_size(file_info.name, file_info.size)
                 for file_info in request.uploaded_files
             ]
+            if config.enable_figure_extraction:
+                figure_counts = [
+                    estimate_figures_from_file(file_info.name, file_info.size)
+                    for file_info in request.uploaded_files
+                ]
         else:
             # Load from docs_path (for cloud datasets)
             docs_path = config.docs_path
@@ -276,7 +356,12 @@ async def estimate_schematiq_cost_preview(request: CostEstimateRequest):
         result = estimate_from_config(
             documents,
             config_data,
-            document_token_counts=document_token_counts
+            document_token_counts=document_token_counts,
+            figure_counts=figure_counts,
+            include_caption_verification=bool(
+                config.enable_figure_extraction and ENABLE_FIGURE_CAPTION_VERIFICATION
+            ),
+            caption_verification_model=FIGURE_CAPTION_VERIFICATION_MODEL,
         )
         return _convert_estimate_result(result)
         

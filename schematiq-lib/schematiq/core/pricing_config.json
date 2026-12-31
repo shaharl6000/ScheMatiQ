@@ -175,7 +175,19 @@
     "_unit_id_thinking_note": "Average thinking tokens per document unit-identification call (thinking_budget=1024)",
 
     "value_extraction_thinking_tokens": 500,
-    "_extraction_thinking_note": "Average thinking tokens per extraction call on Gemini 3.x models where thinking_budget=0 maps to thinking_level='low'"
+    "_extraction_thinking_note": "Average thinking tokens per extraction call on Gemini 3.x models where thinking_budget=0 maps to thinking_level='low'",
+
+    "tokens_per_figure_image": 750,
+    "_figure_image_tokens_note": "Average Gemini vision input tokens per extracted PDF figure/table image (~2-3 tiles at 258 tok/tile plus label)",
+
+    "avg_figures_per_pdf": 5,
+    "_avg_figures_per_pdf_note": "Fallback average captioned figures/tables per PDF when file sizes or extracted manifests are unavailable",
+
+    "figure_caption_verification_input_tokens": 120,
+    "_figure_caption_verify_in_note": "Prompt + caption text tokens per upload-time vision caption verification call (excluding the image itself)",
+
+    "figure_caption_verification_output_tokens": 350,
+    "_figure_caption_verify_out_note": "Average JSON response + thinking tokens per caption verification call on Gemini 3.5 Flash Lite"
   }
 }
 

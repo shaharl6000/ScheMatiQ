@@ -73,7 +73,7 @@ const DEFAULT_CONFIG: ScheMatiQConfig = {
   output_path: 'outputs/visualization_output.json',
   document_randomization_seed: DEFAULT_DOCUMENT_RANDOMIZATION_SEED,
   skip_value_extraction: false,
-  enable_figure_extraction: true,
+  enable_figure_extraction: false,
 };
 
 export function normalizeRestoredRetriever(ret?: RetrieverConfig): RetrieverConfig | undefined {
@@ -327,7 +327,7 @@ const ScheMatiQConfigPage = () => {
       document_randomization_seed: restoredConfig.document_randomization_seed ?? DEFAULT_DOCUMENT_RANDOMIZATION_SEED,
       convergence_threshold: restoredConfig.convergence_threshold,
       skip_value_extraction: restoredConfig.skip_value_extraction ?? false,
-      enable_figure_extraction: restoredConfig.enable_figure_extraction ?? true,
+      enable_figure_extraction: restoredConfig.enable_figure_extraction ?? false,
       max_units_per_document: restoredConfig.max_units_per_document,
       schema_creation_backend: restoredConfig.schema_creation_backend || prev.schema_creation_backend,
       value_extraction_backend: restoredConfig.value_extraction_backend || prev.value_extraction_backend,
@@ -470,7 +470,7 @@ const ScheMatiQConfigPage = () => {
   // stay unchanged.
   const advancedValue: AdvancedSettingsValue = useMemo(() => ({
     skipValueExtraction: config.skip_value_extraction ?? false,
-    enableFigureExtraction: config.enable_figure_extraction ?? true,
+    enableFigureExtraction: config.enable_figure_extraction ?? false,
     maxKeysSchema: config.max_keys_schema,
     batchStrategy: config.batch_strategy ?? 'smart',
     documentsBatchSize: config.documents_batch_size,
@@ -582,6 +582,7 @@ const ScheMatiQConfigPage = () => {
     config.docs_path,
     config.documents_batch_size,
     config.skip_value_extraction,
+    config.enable_figure_extraction,
     config.retriever?.k,
     documentSource,
     uploadedFiles.length,
@@ -718,7 +719,7 @@ const ScheMatiQConfigPage = () => {
     if (config.document_randomization_seed !== DEFAULT_DOCUMENT_RANDOMIZATION_SEED) return true;
     if (config.convergence_threshold != null && config.convergence_threshold !== DEFAULT_CONVERGENCE_THRESHOLD) return true;
     if (config.skip_value_extraction) return true;
-    if (config.enable_figure_extraction === false) return true;
+    if (config.enable_figure_extraction === true) return true;
     if (config.schema_creation_backend.provider !== DEFAULT_CONFIG.schema_creation_backend.provider ||
         config.schema_creation_backend.model !== DEFAULT_CONFIG.schema_creation_backend.model ||
         config.schema_creation_backend.temperature !== DEFAULT_CONFIG.schema_creation_backend.temperature) return true;

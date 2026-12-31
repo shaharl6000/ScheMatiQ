@@ -73,10 +73,10 @@ def unique_dest_path(dest_dir: Path, filename: str) -> Path:
 def session_figures_enabled(session: Any) -> bool:
     """Return True when PDF figure/table extraction is enabled for ``session``."""
     if session is None:
-        return True
+        return False
     meta = getattr(session, "metadata", None)
     val = getattr(meta, "enable_figure_extraction", None)
-    return True if val is None else bool(val)
+    return False if val is None else bool(val)
 
 
 def commit_document_to_documents_dir(
@@ -84,7 +84,7 @@ def commit_document_to_documents_dir(
     documents_dir: Path,
     *,
     worker_id: Optional[str] = None,
-    enable_figure_extraction: bool = True,
+    enable_figure_extraction: bool = False,
 ) -> Optional[Path]:
     """Convert if needed and place a lib-readable document in documents/.
 
@@ -156,7 +156,7 @@ def commit_pending_documents(
     pending_dir: Path,
     documents_dir: Path,
     *,
-    enable_figure_extraction: bool = True,
+    enable_figure_extraction: bool = False,
 ) -> int:
     """Commit every document in ``pending_dir`` into ``documents_dir`` with its artifacts.
 
@@ -222,7 +222,7 @@ def commit_bytes_to_documents_dir(
     documents_dir: Path,
     *,
     worker_id: Optional[str] = None,
-    enable_figure_extraction: bool = True,
+    enable_figure_extraction: bool = False,
 ) -> Optional[Path]:
     """Persist downloaded/uploaded bytes into documents/ as a lib-readable file.
 
@@ -383,7 +383,7 @@ def preprocess_uploaded_file(
     original_filename: Optional[str] = None,
     documents_dir: Optional[Path] = None,
     figure_stem: Optional[str] = None,
-    enable_figure_extraction: bool = True,
+    enable_figure_extraction: bool = False,
 ) -> ExtractionResult:
     """Convert an uploaded file to plain text in-place.
 

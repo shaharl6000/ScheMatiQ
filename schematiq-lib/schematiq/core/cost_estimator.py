@@ -172,6 +172,74 @@ def count_tokens(text: str) -> int:
         return len(text) // 4
 
 
+# Upper cap on file-size-derived token estimates so a single huge binary/scanned
+# file cannot dominate a preview estimate with tens of millions of bogus tokens.
+_MAX_ESTIMATED_DOC_TOKENS = 200_000
+
+
+def estimate_tokens_from_file_size(filename: str, size_bytes: int) -> int:
+    """Estimate text token count from an unparsed file's name and byte size.
+
+    Plain text formats (.txt, .md, .json, .csv, etc.) average ~4 bytes/token.
+    Binary and container formats (.pdf, .docx, .doc, .rtf) carry substantial
+    non-text overhead — embedded fonts, compressed streams, vector plots, and
+    raster figures — so dividing raw PDF bytes by 4 inflates token estimates
+    by ~20-40x on typical scientific papers.
+
+    For binary formats we use a monotonic tiered marginal rate:
+    - PDF: first 150 KB at ~30 B/tok (text + font subsets), 150 KB..2 MB at
+      ~300 B/tok (text + typical figures), above 2 MB at ~500 B/tok (mostly
+      raster images/scans), capped at 200k tokens.
+    - DOCX: ZIP compression (~4x) roughly offsets XML tag inflation for small
+      text-heavy docs (~6 B/tok up to 200 KB), while bytes above 200 KB are
+      predominantly embedded media (~150 B/tok).
+    - DOC/RTF: uncompressed binary/markup overhead (~12 B/tok up to 500 KB,
+      ~150 B/tok above 500 KB).
+    """
+    if size_bytes <= 0:
+        return 1
+
+    ext = Path(filename or "").suffix.lower()
+
+    if ext == ".pdf":
+        tier1 = min(size_bytes, 153_600)  # 0 .. 150 KB
+        tier2 = max(0, min(size_bytes, 2_097_152) - 153_600)  # 150 KB .. 2 MB
+        tier3 = max(0, size_bytes - 2_097_152)  # > 2 MB
+        tokens = (tier1 // 30) + (tier2 // 300) + (tier3 // 500)
+        return max(1, min(tokens, _MAX_ESTIMATED_DOC_TOKENS))
+
+    if ext == ".docx":
+        tier1 = min(size_bytes, 204_800)  # 0 .. 200 KB
+        tier2 = max(0, size_bytes - 204_800)  # > 200 KB
+        tokens = (tier1 // 6) + (tier2 // 150)
+        return max(1, min(tokens, _MAX_ESTIMATED_DOC_TOKENS))
+
+    if ext in (".doc", ".rtf"):
+        tier1 = min(size_bytes, 512_000)  # 0 .. 500 KB
+        tier2 = max(0, size_bytes - 512_000)  # > 500 KB
+        tokens = (tier1 // 12) + (tier2 // 150)
+        return max(1, min(tokens, _MAX_ESTIMATED_DOC_TOKENS))
+
+    # Plain text / markup / structured text (.txt, .md, .json, .csv, etc.)
+    return max(1, size_bytes // 4)
+
+
+def estimate_figures_from_file(filename: str, size_bytes: int) -> int:
+    """Estimate number of captioned figures/tables in an unparsed uploaded file.
+
+    Only PDF files undergo Docling figure extraction; all other formats return 0.
+    """
+    if Path(filename or "").suffix.lower() != ".pdf" or size_bytes <= 0:
+        return 0
+    if size_bytes < 102_400:  # < 100 KB (short text-only PDF)
+        return 1
+    if size_bytes < 512_000:  # 100 KB .. 500 KB
+        return 3
+    if size_bytes < 2_097_152:  # 500 KB .. 2 MB (typical academic paper)
+        return 5
+    return 7  # >= 2 MB (figure-heavy paper / report)
+
+
 def count_tokens_in_documents(
     documents: List[str],
     token_counts: Optional[List[int]] = None
@@ -530,6 +598,12 @@ def estimate_value_extraction_cost(
     column_def_tokens: Optional[int] = None,
     document_token_counts: Optional[List[int]] = None,
     use_retriever: Optional[bool] = None,
+    enable_figure_extraction: bool = False,
+    figure_counts: Optional[List[int]] = None,
+    num_pdf_documents: int = 0,
+    include_caption_verification: bool = False,
+    caption_verification_provider: str = "gemini",
+    caption_verification_model: str = ModelNames.DEFAULT_VALUE_EXTRACTION,
 ) -> PhaseEstimate:
     """
     Estimate cost for value extraction phase.
@@ -661,7 +735,49 @@ def estimate_value_extraction_cost(
     total_output = (extraction_output_per_call * extraction_calls)
     if has_observation_units:
         total_output += (unit_id_output * num_documents)
-    
+
+    # === PDF FIGURE VISION TOKENS (when enable_figure_extraction=True) ===
+    # PaperProcessor attaches every extracted figure image for a document to
+    # its unit-identification call and to every per-unit extraction call
+    # (outside the text context cache). Upload-time caption verification adds
+    # one vision call per extracted figure on the verification model.
+    total_figures = 0
+    if enable_figure_extraction:
+        if figure_counts is not None:
+            total_figures = sum(max(0, int(c)) for c in figure_counts)
+        elif num_pdf_documents > 0:
+            avg_figs = int(constants.get("avg_figures_per_pdf", 5))
+            total_figures = num_pdf_documents * avg_figs
+
+    figure_verify_cost = 0.0
+    if total_figures > 0:
+        tokens_per_figure = int(constants.get("tokens_per_figure_image", 750))
+        calls_per_doc = (extraction_calls + (num_documents if has_observation_units else 0)) / max(1, num_documents)
+        total_input += int(round(total_figures * tokens_per_figure * calls_per_doc))
+
+        if include_caption_verification:
+            verify_pricing = get_model_pricing(
+                caption_verification_provider, caption_verification_model
+            )
+            verify_prompt_tokens = int(constants.get("figure_caption_verification_input_tokens", 120))
+            verify_out_tokens = int(constants.get("figure_caption_verification_output_tokens", 350))
+            verify_input = total_figures * (tokens_per_figure + verify_prompt_tokens)
+            verify_output = total_figures * verify_out_tokens
+            figure_verify_cost = calculate_cost(verify_input, verify_output, verify_pricing)
+            num_api_calls += total_figures
+            # Add verification tokens into the phase totals after pricing the
+            # extraction model separately (verification may use a different model).
+            extraction_cost = calculate_cost(total_input, total_output, pricing)
+            total_input += verify_input
+            total_output += verify_output
+            cost = round(extraction_cost + figure_verify_cost, 6)
+            return PhaseEstimate(
+                input_tokens=total_input,
+                output_tokens=total_output,
+                api_calls=num_api_calls,
+                cost_usd=cost
+            )
+
     # Calculate cost
     cost = calculate_cost(total_input, total_output, pricing)
     
@@ -689,7 +805,13 @@ def estimate_schematiq_cost(
     skip_value_extraction: bool = False,
     has_retriever: bool = True,
     initial_schema_tokens: Optional[int] = None,
-    document_token_counts: Optional[List[int]] = None
+    document_token_counts: Optional[List[int]] = None,
+    enable_figure_extraction: bool = False,
+    figure_counts: Optional[List[int]] = None,
+    num_pdf_documents: int = 0,
+    include_caption_verification: bool = False,
+    caption_verification_provider: str = "gemini",
+    caption_verification_model: str = ModelNames.DEFAULT_VALUE_EXTRACTION,
 ) -> CostEstimateResult:
     """
     Estimate total cost for running ScheMatiQ pipeline.
@@ -787,6 +909,12 @@ def estimate_schematiq_cost(
         column_def_tokens=initial_schema_tokens,
         document_token_counts=document_token_counts,
         use_retriever=has_retriever and not _is_value_extraction_retriever_disabled(),
+        enable_figure_extraction=enable_figure_extraction,
+        figure_counts=figure_counts,
+        num_pdf_documents=num_pdf_documents,
+        include_caption_verification=include_caption_verification,
+        caption_verification_provider=caption_verification_provider,
+        caption_verification_model=caption_verification_model,
     )
     
     # Calculate totals
@@ -815,7 +943,12 @@ def estimate_schematiq_cost(
 def estimate_from_config(
     documents: List[str],
     config: Dict[str, Any],
-    document_token_counts: Optional[List[int]] = None
+    document_token_counts: Optional[List[int]] = None,
+    figure_counts: Optional[List[int]] = None,
+    num_pdf_documents: int = 0,
+    include_caption_verification: bool = False,
+    caption_verification_provider: str = "gemini",
+    caption_verification_model: str = ModelNames.DEFAULT_VALUE_EXTRACTION,
 ) -> CostEstimateResult:
     """
     Estimate cost from a ScheMatiQ configuration dictionary.
@@ -849,6 +982,7 @@ def estimate_from_config(
     retrieval_k = retriever_config.get("k", 15)
     has_retriever = bool(retriever_config)  # True if retriever is configured
     skip_value_extraction = config.get("skip_value_extraction", False)
+    enable_figure_extraction = bool(config.get("enable_figure_extraction", False))
     
     # Count initial schema columns if provided
     initial_schema = config.get("initial_schema", [])
@@ -870,6 +1004,12 @@ def estimate_from_config(
         skip_value_extraction=skip_value_extraction,
         has_retriever=has_retriever,
         initial_schema_tokens=initial_schema_tokens,
-        document_token_counts=document_token_counts
+        document_token_counts=document_token_counts,
+        enable_figure_extraction=enable_figure_extraction,
+        figure_counts=figure_counts,
+        num_pdf_documents=num_pdf_documents,
+        include_caption_verification=include_caption_verification,
+        caption_verification_provider=caption_verification_provider,
+        caption_verification_model=caption_verification_model,
     )
 

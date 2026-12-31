@@ -512,7 +512,7 @@ export function buildConfig(
     output_path: 'outputs/workspace_output.json',
     document_randomization_seed: advanced.seed,
     skip_value_extraction: advanced.skipValueExtraction,
-    enable_figure_extraction: advanced.enableFigureExtraction ?? true,
+    enable_figure_extraction: advanced.enableFigureExtraction ?? false,
     initial_observation_unit: observationUnitFromValue(advanced),
     max_units_per_document: advanced.maxUnitsPerDocument ?? undefined,
     review_observation_unit: advanced.observationUnitMode === 'auto' ? advanced.reviewObservationUnit : undefined,
