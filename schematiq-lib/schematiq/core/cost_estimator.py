@@ -199,7 +199,7 @@ def estimate_tokens_from_file_size(filename: str, size_bytes: int) -> int:
     if size_bytes <= 0:
         return 1
 
-    ext = Path(filename or "").suffix.lower()
+    ext = Path((filename or "").strip()).suffix.lower()
 
     if ext == ".pdf":
         tier1 = min(size_bytes, 153_600)  # 0 .. 150 KB
@@ -229,7 +229,7 @@ def estimate_figures_from_file(filename: str, size_bytes: int) -> int:
 
     Only PDF files undergo Docling figure extraction; all other formats return 0.
     """
-    if Path(filename or "").suffix.lower() != ".pdf" or size_bytes <= 0:
+    if Path((filename or "").strip()).suffix.lower() != ".pdf" or size_bytes <= 0:
         return 0
     if size_bytes < 102_400:  # < 100 KB (short text-only PDF)
         return 1
@@ -509,6 +509,7 @@ def estimate_schema_discovery_cost(
     num_documents = len(document_token_counts) if document_token_counts is not None else len(documents)
     
     # Number of API calls = number of batches + 1 for observation unit discovery
+    batch_size = max(1, int(batch_size or 1))
     num_batches = math.ceil(num_documents / batch_size)
     num_api_calls = num_batches + 1  # +1 for observation unit discovery in first batch
     
@@ -752,8 +753,11 @@ def estimate_value_extraction_cost(
     figure_verify_cost = 0.0
     if total_figures > 0:
         tokens_per_figure = int(constants.get("tokens_per_figure_image", 750))
-        calls_per_doc = (extraction_calls + (num_documents if has_observation_units else 0)) / max(1, num_documents)
-        total_input += int(round(total_figures * tokens_per_figure * calls_per_doc))
+        # Only GeminiLLM attaches figure images during value extraction; other
+        # providers ignore images= in _filter_supported_kwargs.
+        if (provider or "").lower() == "gemini":
+            calls_per_doc = (extraction_calls + (num_documents if has_observation_units else 0)) / max(1, num_documents)
+            total_input += int(round(total_figures * tokens_per_figure * calls_per_doc))
 
         if include_caption_verification:
             verify_pricing = get_model_pricing(
@@ -959,7 +963,7 @@ def estimate_from_config(
     from schematiq.core.model_specs import get_model_spec
 
     # Extract schema creation backend config
-    schema_backend = config.get("schema_creation_backend", {})
+    schema_backend = config.get("schema_creation_backend") or {}
     schema_provider = schema_backend.get("provider", "gemini")
     schema_model = schema_backend.get("model", ModelNames.DEFAULT_SCHEMA_CREATION)
     # Auto-detect max_output_tokens from model specs if not provided or None
@@ -968,7 +972,7 @@ def estimate_from_config(
         schema_max_tokens = get_model_spec(schema_provider, schema_model).max_output_tokens
 
     # Extract value extraction backend config
-    value_backend = config.get("value_extraction_backend", {})
+    value_backend = config.get("value_extraction_backend") or {}
     value_provider = value_backend.get("provider", schema_provider)
     value_model = value_backend.get("model", schema_model)
     # Auto-detect max_output_tokens from model specs if not provided or None
@@ -977,15 +981,15 @@ def estimate_from_config(
         value_max_tokens = get_model_spec(value_provider, value_model).max_output_tokens
     
     # Extract other config
-    batch_size = config.get("documents_batch_size", 1)
-    retriever_config = config.get("retriever", {})
+    batch_size = config.get("documents_batch_size") or 1
+    retriever_config = config.get("retriever") or {}
     retrieval_k = retriever_config.get("k", 15)
     has_retriever = bool(retriever_config)  # True if retriever is configured
     skip_value_extraction = config.get("skip_value_extraction", False)
     enable_figure_extraction = bool(config.get("enable_figure_extraction", False))
     
     # Count initial schema columns if provided
-    initial_schema = config.get("initial_schema", [])
+    initial_schema = config.get("initial_schema") or []
     initial_columns = len(initial_schema) if initial_schema else 0
     initial_schema_tokens = _estimate_schema_tokens(initial_schema) if initial_schema else None
     

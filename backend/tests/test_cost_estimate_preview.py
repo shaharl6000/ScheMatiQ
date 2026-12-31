@@ -90,3 +90,46 @@ def test_preview_respects_missing_retriever_matching_runner():
         )
     )
     assert est_no_ret.schema_discovery.input_tokens > est_with_ret.schema_discovery.input_tokens * 3
+
+
+def test_estimate_cost_for_session_handles_null_retriever_and_committed_docs(tmp_path, monkeypatch):
+    """POST /schematiq/estimate-cost/{session_id} works on completed sessions with null retriever and manifests."""
+    import json
+    from types import SimpleNamespace
+    import app.api.routes.schematiq as routes_mod
+
+    sid = "sess-completed-1"
+    work_dir = tmp_path / "work"
+    data_dir = tmp_path / "data"
+    (work_dir / sid).mkdir(parents=True)
+    committed = data_dir / sid / "documents"
+    committed.mkdir(parents=True)
+    (committed / "paper_a.txt").write_text("Long paper text " * 2000, encoding="utf-8")
+    fig_dir = committed / "figures" / "paper_a"
+    fig_dir.mkdir(parents=True)
+    (fig_dir / "manifest.json").write_text(
+        json.dumps({"figures": [{"id": "fig1"}, {"id": "fig2"}, {"id": "fig3"}]}),
+        encoding="utf-8",
+    )
+
+    cfg_dict = _make_config(enable_figure_extraction=True, retriever=None).model_dump()
+    (work_dir / sid / "config.json").write_text(json.dumps(cfg_dict), encoding="utf-8")
+
+    monkeypatch.setattr(routes_mod, "DEFAULT_SCHEMATIQ_WORK_DIR", str(work_dir))
+    monkeypatch.setattr(routes_mod, "DEFAULT_DATA_DIR", str(data_dir))
+    monkeypatch.setattr(
+        routes_mod.session_manager,
+        "get_session",
+        lambda _sid: SimpleNamespace(metadata=SimpleNamespace(enable_figure_extraction=True)),
+    )
+
+    est_on = asyncio.run(routes_mod.estimate_schematiq_cost(sid))
+    assert est_on.document_stats.num_documents == 1
+    assert est_on.total_cost_usd > 0
+
+    cfg_dict["enable_figure_extraction"] = False
+    (work_dir / sid / "config.json").write_text(json.dumps(cfg_dict), encoding="utf-8")
+    est_off = asyncio.run(routes_mod.estimate_schematiq_cost(sid))
+    assert est_on.value_extraction.input_tokens > est_off.value_extraction.input_tokens
+    # Upload-time caption verification is not re-counted for already-uploaded sessions.
+    assert est_on.value_extraction.api_calls == est_off.value_extraction.api_calls

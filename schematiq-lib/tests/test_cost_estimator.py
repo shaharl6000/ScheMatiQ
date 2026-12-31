@@ -198,3 +198,29 @@ def test_figure_extraction_adds_vision_and_caption_verification_cost():
 
     # Schema discovery is unaffected by figures.
     assert est_on_with_verify.schema_discovery == est_off.schema_discovery
+
+
+def test_estimate_from_config_handles_null_retriever_zero_batch_and_non_gemini_figures():
+    # Config dicts serialized from Pydantic often contain explicit nulls (e.g. "retriever": None).
+    cfg = {
+        "query": "Test",
+        "documents_batch_size": 0,
+        "retriever": None,
+        "initial_schema": None,
+        "schema_creation_backend": {"provider": "openai", "model": "gpt-5"},
+        "value_extraction_backend": {"provider": "openai", "model": "gpt-5-mini"},
+        "enable_figure_extraction": True,
+    }
+    est_no_verify = estimate_from_config(
+        [], cfg, document_token_counts=[5_000] * 4, figure_counts=[5] * 4, include_caption_verification=False
+    )
+    est_off = estimate_from_config(
+        [], {**cfg, "enable_figure_extraction": False}, document_token_counts=[5_000] * 4, figure_counts=[5] * 4
+    )
+    # Non-Gemini extraction backends drop images=, so extraction input tokens don't change without verification.
+    assert est_no_verify.value_extraction.input_tokens == est_off.value_extraction.input_tokens
+    assert est_no_verify.schema_discovery.api_calls == 5  # 4 docs (batch clamped to 1) + 1 obs unit
+
+    # Uppercase / trailing whitespace extensions still classify as PDF.
+    assert estimate_tokens_from_file_size("REPORT.PDF ", 1_813_000) == estimate_tokens_from_file_size("report.pdf", 1_813_000)
+    assert estimate_figures_from_file("REPORT.PDF ", 1_500_000) == 5

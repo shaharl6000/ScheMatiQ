@@ -43,8 +43,9 @@ router = APIRouter()
 # Shared ScheMatiQ runner singleton (see app.services.orchestration). The chat
 # tools, the /load/rediscover route and app.main all bind this same instance, so
 # a run started from any entry point can be stopped and resumed from any other.
+from app.services.document_preprocessor import session_figures_enabled
 from app.services.orchestration import schematiq_runner
-from app.services.session_documents import pending_docs_dir
+from app.services.session_documents import committed_docs_dir, pending_docs_dir
 # Create data editor instance
 data_editor = DataEditor()
 
@@ -233,7 +234,11 @@ async def estimate_schematiq_cost(session_id: str):
         # Load documents (and extracted figure counts when enabled) for estimation
         documents: List[str] = []
         figure_counts: List[int] = []
-        figures_enabled = bool(config_data.get("enable_figure_extraction", False))
+        figures_enabled = (
+            bool(config_data["enable_figure_extraction"])
+            if "enable_figure_extraction" in config_data and config_data["enable_figure_extraction"] is not None
+            else session_figures_enabled(session)
+        )
         docs_path = config_data.get("docs_path")
         
         if docs_path:
@@ -247,22 +252,27 @@ async def estimate_schematiq_cost(session_id: str):
                     documents.extend(docs)
                     figure_counts.extend(figs)
         
-        # Also check for uploaded documents in data directory
-        upload_dir = pending_docs_dir(Path(DEFAULT_DATA_DIR) / session_id)
-        if upload_dir.exists() and not documents:
-            docs, figs = _load_documents_and_figure_counts(
-                upload_dir, include_figures=figures_enabled
-            )
-            documents.extend(docs)
-            figure_counts.extend(figs)
+        # Also check session-local pending and committed document directories
+        if not documents:
+            session_data_dir = Path(DEFAULT_DATA_DIR) / session_id
+            for doc_dir in (pending_docs_dir(session_data_dir), committed_docs_dir(session_data_dir)):
+                if doc_dir.exists():
+                    docs, figs = _load_documents_and_figure_counts(
+                        doc_dir, include_figures=figures_enabled
+                    )
+                    documents.extend(docs)
+                    figure_counts.extend(figs)
+                    if documents:
+                        break
 
         # Price the models that will actually execute (respecting release mode)
         est_config = dict(config_data)
-        if "schema_creation_backend" in est_config:
+        est_config["enable_figure_extraction"] = figures_enabled
+        if isinstance(est_config.get("schema_creation_backend"), dict):
             est_config["schema_creation_backend"] = enforce_release_llm_config(
                 est_config["schema_creation_backend"], is_schema_creation=True
             )
-        if "value_extraction_backend" in est_config:
+        if isinstance(est_config.get("value_extraction_backend"), dict):
             est_config["value_extraction_backend"] = enforce_release_llm_config(
                 est_config["value_extraction_backend"], is_schema_creation=False
             )
@@ -332,7 +342,8 @@ async def estimate_schematiq_cost_preview(request: CostEstimateRequest):
         figure_counts = None
         
         # Check if uploaded file info was provided (estimate from file type + size)
-        if request.uploaded_files and len(request.uploaded_files) > 0:
+        has_uploaded_files = bool(request.uploaded_files and len(request.uploaded_files) > 0)
+        if has_uploaded_files:
             document_token_counts = [
                 estimate_tokens_from_file_size(file_info.name, file_info.size)
                 for file_info in request.uploaded_files
@@ -346,20 +357,29 @@ async def estimate_schematiq_cost_preview(request: CostEstimateRequest):
             # Load from docs_path (for cloud datasets)
             docs_path = config.docs_path
             if docs_path:
+                loaded_figs: List[int] = []
                 paths = [docs_path] if isinstance(docs_path, str) else docs_path
                 for path in paths:
                     resolved = _resolve_docs_path(path)
                     if resolved:
-                        documents.extend(_load_documents_from_path(resolved))
+                        docs, figs = _load_documents_and_figure_counts(
+                            resolved, include_figures=config.enable_figure_extraction
+                        )
+                        documents.extend(docs)
+                        loaded_figs.extend(figs)
+                if config.enable_figure_extraction and loaded_figs:
+                    figure_counts = loaded_figs
         
-        # Run the estimation
+        # Run the estimation (upload-time caption verification applies to newly uploaded files)
         result = estimate_from_config(
             documents,
             config_data,
             document_token_counts=document_token_counts,
             figure_counts=figure_counts,
             include_caption_verification=bool(
-                config.enable_figure_extraction and ENABLE_FIGURE_CAPTION_VERIFICATION
+                has_uploaded_files
+                and config.enable_figure_extraction
+                and ENABLE_FIGURE_CAPTION_VERIFICATION
             ),
             caption_verification_model=FIGURE_CAPTION_VERIFICATION_MODEL,
         )
