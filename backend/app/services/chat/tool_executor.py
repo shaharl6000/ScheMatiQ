@@ -21,6 +21,7 @@ from app.services.pipeline.data_query import (
     get_data as query_get_data,
     load_all_rows,
 )
+from app.services.pipeline.llm_factory import enforce_release_llm_config
 from schematiq.core.cost_estimator import estimate_from_config
 from .deps import (
     WORK_DIR,
@@ -36,7 +37,7 @@ from .deps import (
     websocket_manager,
 )
 from .tool_registry import TOOL_BY_NAME
-from app.services.session_documents import pending_docs_dir
+from app.services.session_documents import committed_docs_dir, pending_docs_dir
 
 logger = logging.getLogger(__name__)
 
@@ -73,18 +74,60 @@ class ToolExecutor:
           config_file = WORK_DIR / session_id / "config.json"
           if not config_file.exists():
               return "Cost estimate unavailable (project not configured)."
-          with open(config_file, encoding="utf-8") as handle:
-              config_data = json.load(handle)
-          docs_dir = pending_docs_dir(WORK_DIR / session_id)
-          documents = []
-          if docs_dir.exists():
-              for doc_file in sorted(docs_dir.iterdir()):
-                  if doc_file.is_file() and doc_file.suffix in (".txt", ".md"):
-                      documents.append(doc_file.read_text(encoding="utf-8"))
-          result = estimate_from_config(documents, config_data)
-          cost = result.get("total_cost_usd", 0)
-          calls = result.get("total_api_calls", 0)
-          return f"Estimated cost: ${cost:.4f}, {calls} API calls."
+          try:
+              with open(config_file, encoding="utf-8") as handle:
+                  config_data = json.load(handle)
+
+              documents: list[str] = []
+              session_data_dir = Path(DEFAULT_DATA_DIR) / session_id
+              for docs_dir in (
+                  pending_docs_dir(session_data_dir),
+                  committed_docs_dir(session_data_dir),
+              ):
+                  if docs_dir.is_dir():
+                      for doc_file in sorted(docs_dir.iterdir()):
+                          if doc_file.is_file() and doc_file.suffix in (".txt", ".md"):
+                              try:
+                                  documents.append(doc_file.read_text(encoding="utf-8"))
+                              except OSError:
+                                  pass
+                      if documents:
+                          break
+
+              if not documents:
+                  docs_path = config_data.get("docs_path")
+                  paths = [docs_path] if isinstance(docs_path, str) else (docs_path or [])
+                  for raw_path in paths:
+                      candidate = Path(raw_path)
+                      if candidate.is_dir():
+                          for doc_file in sorted(candidate.iterdir()):
+                              if doc_file.is_file() and doc_file.suffix in (".txt", ".md"):
+                                  try:
+                                      documents.append(doc_file.read_text(encoding="utf-8"))
+                                  except OSError:
+                                      pass
+
+              est_config = dict(config_data)
+              if est_config.get("retriever") is None:
+                  est_config["retriever"] = {}
+              if est_config.get("initial_schema") is None:
+                  est_config["initial_schema"] = []
+              if isinstance(est_config.get("schema_creation_backend"), dict):
+                  est_config["schema_creation_backend"] = enforce_release_llm_config(
+                      est_config["schema_creation_backend"], is_schema_creation=True
+                  )
+              if isinstance(est_config.get("value_extraction_backend"), dict):
+                  est_config["value_extraction_backend"] = enforce_release_llm_config(
+                      est_config["value_extraction_backend"], is_schema_creation=False
+                  )
+
+              result = estimate_from_config(documents, est_config)
+              cost = result.total_cost_usd
+              calls = result.total_api_calls
+              return f"Estimated cost: ${cost:.4f}, {calls} API calls."
+          except Exception as exc:
+              logger.warning("Failed to estimate run_schematiq cost for %s: %s", session_id, exc)
+              return "This operation runs the ScheMatiQ pipeline over project documents. Confirm to proceed."
       if tool_name in ("reextract", "reprocess", "continue_discovery"):
           return "This operation runs the backbone LLM over project documents. Confirm to proceed."
       if tool_name == "fill_column_from_reference":

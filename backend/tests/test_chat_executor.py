@@ -225,3 +225,79 @@ async def test_fill_tool_delegates_to_background_service(executor, sample_sessio
         "reference_id": "r1",
         "only_empty": False,
     }
+
+
+@pytest.mark.asyncio
+async def test_estimate_cost_run_schematiq_reads_dataclass_and_data_dir(executor, tmp_path, monkeypatch):
+    """estimate_cost reads CostEstimateResult attributes and loads docs from DEFAULT_DATA_DIR."""
+    import json
+    import app.services.chat.tool_executor as te
+
+    sid = "est-session-1"
+    work_dir = tmp_path / "work"
+    data_dir = tmp_path / "data"
+    (work_dir / sid).mkdir(parents=True)
+    pending = data_dir / sid / "pending_documents"
+    pending.mkdir(parents=True)
+    (pending / "doc1.txt").write_text("Academic paper content " * 500, encoding="utf-8")
+    (pending / "doc2.txt").write_text("Second paper content " * 500, encoding="utf-8")
+
+    cfg = {
+        "query": "Compare methods",
+        "documents_batch_size": 1,
+        "retriever": None,
+        "initial_schema": None,
+        "schema_creation_backend": {"provider": "gemini", "model": "gemini-3.8-flash"},
+        "value_extraction_backend": {"provider": "gemini", "model": "gemini-3.5-flash-lite"},
+    }
+    (work_dir / sid / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+
+    monkeypatch.setattr(te, "WORK_DIR", work_dir)
+    monkeypatch.setattr(te, "DEFAULT_DATA_DIR", str(data_dir))
+
+    desc = await executor.estimate_cost("run_schematiq", sid, {})
+    assert desc.startswith("Estimated cost: $")
+    assert "API calls." in desc
+    # 2 docs -> 3 schema calls + 5 value extraction calls = 8 calls (non-zero cost).
+    assert ", 8 API calls." in desc
+    assert "$0.0000" not in desc
+
+
+@pytest.mark.asyncio
+async def test_estimate_cost_run_schematiq_falls_back_to_committed_docs_and_handles_corrupt_config(
+    executor, tmp_path, monkeypatch
+):
+    import json
+    import app.services.chat.tool_executor as te
+
+    sid = "est-session-2"
+    work_dir = tmp_path / "work"
+    data_dir = tmp_path / "data"
+    (work_dir / sid).mkdir(parents=True)
+    committed = data_dir / sid / "documents"
+    committed.mkdir(parents=True)
+    (committed / "committed.txt").write_text("Committed paper text " * 400, encoding="utf-8")
+
+    monkeypatch.setattr(te, "WORK_DIR", work_dir)
+    monkeypatch.setattr(te, "DEFAULT_DATA_DIR", str(data_dir))
+
+    # Missing config.json -> clear message.
+    assert "not configured" in await executor.estimate_cost("run_schematiq", sid, {})
+
+    # Valid config with documents only in committed documents/ dir.
+    cfg = {
+        "query": "Compare methods",
+        "documents_batch_size": 1,
+        "retriever": None,
+        "schema_creation_backend": {"provider": "gemini", "model": "gemini-3.8-flash"},
+        "value_extraction_backend": {"provider": "gemini", "model": "gemini-3.5-flash-lite"},
+    }
+    (work_dir / sid / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+    desc = await executor.estimate_cost("run_schematiq", sid, {})
+    assert desc.startswith("Estimated cost: $")
+    assert ", 4 API calls." in desc  # 1 doc -> 2 schema + 2 value calls
+
+    # Corrupt config.json -> graceful confirmation fallback instead of raising.
+    (work_dir / sid / "config.json").write_text("{not valid json", encoding="utf-8")
+    fallback = await executor.estimate_cost("run_schematiq", sid, {})
+    assert "Confirm to proceed." in fallback
