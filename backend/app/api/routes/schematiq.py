@@ -308,6 +308,7 @@ async def estimate_schematiq_cost_preview(request: CostEstimateRequest):
                 "model": config.schema_creation_backend.model,
                 "max_output_tokens": config.schema_creation_backend.max_output_tokens,
                 "temperature": config.schema_creation_backend.temperature,
+                "context_window_size": config.schema_creation_backend.context_window_size,
             },
             is_schema_creation=True,
         )
@@ -328,6 +329,13 @@ async def estimate_schematiq_cost_preview(request: CostEstimateRequest):
             "query": config.query,
             "docs_path": config.docs_path,
             "documents_batch_size": config.documents_batch_size,
+            "batch_strategy": config.batch_strategy,
+            "max_units_per_document": config.max_units_per_document,
+            "initial_observation_unit": (
+                config.initial_observation_unit.model_dump()
+                if config.initial_observation_unit
+                else None
+            ),
             "skip_value_extraction": config.skip_value_extraction,
             "enable_figure_extraction": config.enable_figure_extraction,
             "schema_creation_backend": schema_backend,

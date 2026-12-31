@@ -98,6 +98,8 @@ export interface DocumentUploadResult {
   document_extraction?: Record<string, DocumentExtractionInfo>;
   failed_files?: Array<{ filename: string; status: string }>;
   errors?: string[] | null;
+  limit_applied?: boolean;
+  remaining_slots?: number | null;
 }
 
 export interface CloudDocumentAddResult {
@@ -290,6 +292,13 @@ export interface ScheMatiQStatus {
     current_cost_usd: number;
     estimated_cost_usd: number;
     estimated_calls: number;
+    per_stage?: Record<string, number>;
+    total_input_tokens?: number;
+    total_output_tokens?: number;
+    total_thinking_tokens?: number;
+    total_cached_tokens?: number;
+    cache_storage_cost_usd?: number;
+    estimated_calls_fallback?: number;
   };
 }
 
@@ -327,6 +336,13 @@ export interface CompletionData {
     current_cost_usd: number;
     estimated_cost_usd: number;
     estimated_calls: number;
+    per_stage?: Record<string, number>;
+    total_input_tokens?: number;
+    total_output_tokens?: number;
+    total_thinking_tokens?: number;
+    total_cached_tokens?: number;
+    cache_storage_cost_usd?: number;
+    estimated_calls_fallback?: number;
   };
 }
 

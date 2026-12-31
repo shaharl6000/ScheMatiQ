@@ -133,3 +133,40 @@ def test_estimate_cost_for_session_handles_null_retriever_and_committed_docs(tmp
     assert est_on.value_extraction.input_tokens > est_off.value_extraction.input_tokens
     # Upload-time caption verification is not re-counted for already-uploaded sessions.
     assert est_on.value_extraction.api_calls == est_off.value_extraction.api_calls
+
+
+def test_preview_respects_smart_batch_strategy_and_max_units_per_document():
+    # 20 short text files (~500 tokens each) pack into 3 smart batches instead of 20 fixed batches.
+    short_txts = [UploadedFileInfo(name=f"note_{i}.txt", size=2_000) for i in range(20)]
+    est_smart = asyncio.run(
+        estimate_schematiq_cost_preview(
+            CostEstimateRequest(
+                config=_make_config(batch_strategy="smart", documents_batch_size=1),
+                uploaded_files=short_txts,
+            )
+        )
+    )
+    est_fixed = asyncio.run(
+        estimate_schematiq_cost_preview(
+            CostEstimateRequest(
+                config=_make_config(batch_strategy="fixed", documents_batch_size=1),
+                uploaded_files=short_txts,
+            )
+        )
+    )
+    assert est_fixed.schema_discovery.api_calls == 21
+    assert est_smart.schema_discovery.api_calls < 6
+    assert est_smart.schema_discovery.cost_usd < est_fixed.schema_discovery.cost_usd
+
+    # Setting max_units_per_document=1 lowers extraction calls from 50 (20 + 30) to 40 (20 + 20).
+    est_single_unit = asyncio.run(
+        estimate_schematiq_cost_preview(
+            CostEstimateRequest(
+                config=_make_config(batch_strategy="fixed", documents_batch_size=1, max_units_per_document=1),
+                uploaded_files=short_txts,
+            )
+        )
+    )
+    assert est_fixed.value_extraction.api_calls == 50
+    assert est_single_unit.value_extraction.api_calls == 40
+    assert est_single_unit.value_extraction.cost_usd < est_fixed.value_extraction.cost_usd

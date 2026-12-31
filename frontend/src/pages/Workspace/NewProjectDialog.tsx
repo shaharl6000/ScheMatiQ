@@ -139,11 +139,19 @@ export function NewProjectDialog({ open, onOpenChange, onCreated }: NewProjectDi
         ? { mode: 'cloud', datasets: selectedDatasets }
         : { mode: 'upload' };
       const config = buildConfig(query.trim(), apiKey.trim(), advanced, docs);
+      const effectiveDocLimit =
+        !(developerMode && advanced.bypassLimit) &&
+        typeof maxDocuments === 'number' &&
+        maxDocuments > 0
+          ? maxDocuments
+          : undefined;
+      const filesToEstimate =
+        effectiveDocLimit !== undefined ? files.slice(0, effectiveDocLimit) : files;
       const result = await schematiqAPI.estimateCostPreview(
         config,
         documentSource === 'cloud'
           ? []
-          : files.map((file) => ({ name: file.webkitRelativePath || file.name, size: file.size })),
+          : filesToEstimate.map((file) => ({ name: file.webkitRelativePath || file.name, size: file.size })),
       );
       setEstimate(result);
       setStartConfirmed(false);
@@ -155,7 +163,7 @@ export function NewProjectDialog({ open, onOpenChange, onCreated }: NewProjectDi
     } finally {
       setEstimating(false);
     }
-  }, [apiKey, files, query, advanced, documentSource, selectedDatasets]);
+  }, [apiKey, developerMode, files, maxDocuments, query, advanced, documentSource, selectedDatasets]);
 
   const runCreate = useCallback(async (optOut: boolean) => {
     setCreating(true);

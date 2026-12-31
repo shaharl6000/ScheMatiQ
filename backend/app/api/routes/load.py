@@ -526,7 +526,12 @@ async def add_documents(session_id: str, files: List[UploadFile] = File(...), by
         )
         is_valid_schematiq_session = (
             has_live_pipeline(session) and
-            session.status in [SessionStatus.CREATED, SessionStatus.COMPLETED, SessionStatus.STOPPED]
+            session.status in [
+                SessionStatus.CREATED,
+                SessionStatus.DOCUMENTS_UPLOADED,
+                SessionStatus.COMPLETED,
+                SessionStatus.STOPPED,
+            ]
         )
 
         if not (is_valid_upload_session or is_valid_schematiq_session):
@@ -551,23 +556,27 @@ async def add_documents(session_id: str, files: List[UploadFile] = File(...), by
         # If over limit and not bypassed, randomly select files to fit within limit
         limit_applied = False
         enforce_limit = not (DEVELOPER_MODE and bypass_limit)
-        # Don't enforce document limit for completed sessions — these are complementary
-        # source documents for re-extraction/continue discovery, not initial ScheMatiQ uploads
-        if session.status == SessionStatus.COMPLETED:
+        # Don't enforce document limit for completed sessions (or subsequent
+        # chunks of a complementary upload after discovery already completed).
+        if session.status == SessionStatus.COMPLETED or (
+            has_live_pipeline(session) and bool(session.metadata.schema_discovery_completed)
+        ):
             enforce_limit = False
-        available_slots = MAX_DOCUMENTS - existing_count
-        if enforce_limit and new_count > MAX_DOCUMENTS:
-            # Session is full or new batch alone exceeds limit — sample from new uploads to MAX_DOCUMENTS
-            random.shuffle(valid_files)
-            valid_files = valid_files[:MAX_DOCUMENTS]
-            limit_applied = True
-            logger.debug(f"Document limit applied. Selected {len(valid_files)} of {new_count} files (max {MAX_DOCUMENTS}, existing {existing_count})")
-        elif enforce_limit and available_slots > 0 and new_count > available_slots:
-            # There's room but not enough — sample to fit
+        available_slots = max(0, MAX_DOCUMENTS - existing_count)
+        if enforce_limit and new_count > available_slots:
+            if available_slots == 0:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Document limit reached ({MAX_DOCUMENTS} documents maximum).",
+                )
+            # Sample from new uploads to fit within the remaining document slots.
             random.shuffle(valid_files)
             valid_files = valid_files[:available_slots]
             limit_applied = True
-            logger.debug(f"Document limit applied. Selected {len(valid_files)} of {new_count} files (max {MAX_DOCUMENTS}, existing {existing_count})")
+            logger.debug(
+                f"Document limit applied. Selected {len(valid_files)} of {new_count} files "
+                f"(max {MAX_DOCUMENTS}, existing {existing_count})"
+            )
 
         # Reconstruct files list: valid (possibly trimmed) + system files
         files = valid_files + system_files
@@ -593,8 +602,11 @@ async def add_documents(session_id: str, files: List[UploadFile] = File(...), by
         # Process each uploaded file
         total_size = 0
         # Preprocessing writes {stem}.txt into pending_documents/, so two files
-        # with the same stem in one request would overwrite each other.
-        seen_stems: set = set()
+        # with the same stem (in one request or across chunks) would overwrite each other.
+        seen_stems: set = {
+            p.stem for p in pending_dir.iterdir()
+            if p.is_file() and not p.name.startswith(".")
+        }
         for i, file in enumerate(files):
             logger.debug(f"Processing file {i+1}/{len(files)}: {file.filename}")
 
@@ -690,6 +702,7 @@ async def add_documents(session_id: str, files: List[UploadFile] = File(...), by
             "document_extraction": document_extraction,
             "failed_files": failed_files if failed_files else None,
             "errors": errors if failed_files else None,
+            "remaining_slots": max(0, MAX_DOCUMENTS - len(session.metadata.uploaded_documents)) if enforce_limit else None,
         }
         if limit_applied:
             response["limit_applied"] = True

@@ -258,9 +258,15 @@ async def test_estimate_cost_run_schematiq_reads_dataclass_and_data_dir(executor
     desc = await executor.estimate_cost("run_schematiq", sid, {})
     assert desc.startswith("Estimated cost: $")
     assert "API calls." in desc
-    # 2 docs -> 3 schema calls + 5 value extraction calls = 8 calls (non-zero cost).
-    assert ", 8 API calls." in desc
+    # 2 short docs (~1500 tok each) pack into 1 smart batch -> 2 schema + 5 value = 7 calls.
+    assert ", 7 API calls." in desc
     assert "$0.0000" not in desc
+
+    # With batch_strategy="fixed" and documents_batch_size=1 -> 3 schema + 5 value = 8 calls.
+    cfg["batch_strategy"] = "fixed"
+    (work_dir / sid / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+    desc_fixed = await executor.estimate_cost("run_schematiq", sid, {})
+    assert ", 8 API calls." in desc_fixed
 
 
 @pytest.mark.asyncio
