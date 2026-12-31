@@ -336,11 +336,19 @@ export function StartHub({
           ? { mode: 'cloud', datasets: selectedDatasets }
           : { mode: 'upload' };
         const config = buildConfig(query.trim(), apiKey.trim(), advanced, docs);
+        const effectiveDocLimit =
+          !(developerMode && advanced.bypassLimit) &&
+          typeof maxDocuments === 'number' &&
+          maxDocuments > 0
+            ? maxDocuments
+            : undefined;
+        const filesToEstimate =
+          effectiveDocLimit !== undefined ? files.slice(0, effectiveDocLimit) : files;
         const result = await schematiqAPI.estimateCostPreview(
           config,
           documentSource === 'cloud'
             ? []
-            : files.map((file) => ({ name: file.webkitRelativePath || file.name, size: file.size })),
+            : filesToEstimate.map((file) => ({ name: file.webkitRelativePath || file.name, size: file.size })),
         );
         if (!cancelled) setEstimate(result);
       } catch (err: any) {
@@ -356,7 +364,7 @@ export function StartHub({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [advanced, apiKey, canStart, documentSource, estimateRetry, files, query, selectedDatasets]);
+  }, [advanced, apiKey, canStart, developerMode, documentSource, estimateRetry, files, maxDocuments, query, selectedDatasets]);
 
   const mergeIncomingFiles = useCallback((incoming: File[]) => {
     // Hidden files (.DS_Store and the like) are dropped silently; anything else

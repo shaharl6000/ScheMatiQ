@@ -188,6 +188,53 @@ export const configAPI = {
   },
 };
 
+// Chunk limits for POST /load/add-documents so large batches (e.g. 65+ PDFs)
+// stay well under reverse-proxy body limits (100 MB) and HTTP timeouts when
+// server-side PDF conversion / Docling figure extraction runs per file.
+const UPLOAD_CHUNK_MAX_BYTES = 40 * 1024 * 1024; // 40 MB
+const UPLOAD_CHUNK_MAX_FILES = 50;
+const UPLOAD_CHUNK_MAX_CONVERTIBLE = 5;
+const CONVERTIBLE_UPLOAD_EXTS = new Set(['.pdf', '.doc', '.docx', '.rtf']);
+
+function isConvertibleUpload(file: File): boolean {
+  const name = (file.name || '').trim().toLowerCase();
+  const dot = name.lastIndexOf('.');
+  return dot >= 0 && CONVERTIBLE_UPLOAD_EXTS.has(name.slice(dot));
+}
+
+export function chunkUploadFiles(files: File[]): File[][] {
+  if (files.length === 0) return [];
+  const chunks: File[][] = [];
+  let current: File[] = [];
+  let currentBytes = 0;
+  let currentConvertible = 0;
+
+  for (const file of files) {
+    const fileSize = Math.max(0, file.size || 0);
+    const convertible = isConvertibleUpload(file) ? 1 : 0;
+    const wouldExceedBytes = current.length > 0 && currentBytes + fileSize > UPLOAD_CHUNK_MAX_BYTES;
+    const wouldExceedCount = current.length >= UPLOAD_CHUNK_MAX_FILES;
+    const wouldExceedConvertible =
+      current.length > 0 && convertible > 0 && currentConvertible + convertible > UPLOAD_CHUNK_MAX_CONVERTIBLE;
+
+    if (wouldExceedBytes || wouldExceedCount || wouldExceedConvertible) {
+      chunks.push(current);
+      current = [];
+      currentBytes = 0;
+      currentConvertible = 0;
+    }
+
+    current.push(file);
+    currentBytes += fileSize;
+    currentConvertible += convertible;
+  }
+
+  if (current.length > 0) {
+    chunks.push(current);
+  }
+  return chunks;
+}
+
 // Load API (for loading existing ScheMatiQ data)
 export const loadAPI = {
   uploadFile: async (file: File): Promise<{
@@ -245,33 +292,107 @@ export const loadAPI = {
   },
 
   addDocuments: async (sessionId: string, files: File[], bypassLimit = false): Promise<DocumentUploadResult> => {
-    const formData = new FormData();
-    files.forEach(file => {
-      formData.append('files', file);
-    });
+    const uploadChunk = async (chunk: File[]): Promise<DocumentUploadResult> => {
+      const formData = new FormData();
+      chunk.forEach(file => {
+        formData.append('files', file);
+      });
 
-    // Files are processed sequentially server-side (incl. PDF figure extraction
-    // via Docling's CPU-based layout/table models), so the default 30s timeout
-    // isn't enough even for a single dense/long paper — one real 9-page paper
-    // measured at ~28s for conversion alone, before request overhead. Scale it
-    // like addCloudDocuments below, but with a much higher floor/per-file rate
-    // since this path does real per-file CPU-bound ML inference, not just a
-    // cloud copy. Docling's models are loaded when the backend starts
-    // (figure_extraction_service.warm_up_converter), so this doesn't need to
-    // cover a model-load cold start.
-    const timeoutMs = Math.max(120000, files.length * 60000);
-    const response = await api.post(
-      `/load/add-documents/${sessionId}?bypass_limit=${bypassLimit}`,
-      formData,
-      {
-        headers: {
-          'Content-Type': 'multipart/form-data',
-        },
-        timeout: timeoutMs,
+      // Files are processed sequentially server-side (incl. optional PDF figure
+      // extraction via Docling's CPU-based layout/table models), so scale timeout
+      // per file in this chunk while keeping each request well below proxy limits.
+      const timeoutMs = Math.max(120000, chunk.length * 60000);
+      const response = await api.post(
+        `/load/add-documents/${sessionId}?bypass_limit=${bypassLimit}`,
+        formData,
+        {
+          headers: {
+            'Content-Type': 'multipart/form-data',
+          },
+          timeout: timeoutMs,
+        }
+      );
+
+      return response.data;
+    };
+
+    const chunks = chunkUploadFiles(files);
+    if (chunks.length <= 1) {
+      return uploadChunk(files);
+    }
+
+    const uploadedFiles: string[] = [];
+    const warnings: string[] = [];
+    const failedFiles: Array<{ filename: string; status: string }> = [];
+    const errors: string[] = [];
+    const documentExtraction: Record<string, any> = {};
+    let documentsDirectory = '';
+    let limitApplied = false;
+    let remainingSlots: number | null | undefined = undefined;
+    let lastValidationError: any = null;
+    let filesProcessed = 0;
+
+    for (const chunk of chunks) {
+      try {
+        const res = await uploadChunk(chunk);
+        filesProcessed += chunk.length;
+        if (Array.isArray(res.uploaded_files)) uploadedFiles.push(...res.uploaded_files);
+        if (Array.isArray(res.warnings)) warnings.push(...res.warnings);
+        if (Array.isArray(res.failed_files)) failedFiles.push(...res.failed_files);
+        if (Array.isArray(res.errors)) errors.push(...res.errors);
+        if (res.document_extraction) Object.assign(documentExtraction, res.document_extraction);
+        if (res.documents_directory) documentsDirectory = res.documents_directory;
+        if (res.limit_applied) limitApplied = true;
+        if (res.remaining_slots !== undefined) remainingSlots = res.remaining_slots;
+
+        if (limitApplied || remainingSlots === 0) {
+          const unsentCount = files.length - filesProcessed;
+          if (unsentCount > 0) {
+            limitApplied = true;
+            warnings.push(
+              `Document limit reached; ${unsentCount} additional file${unsentCount === 1 ? '' : 's'} were skipped.`
+            );
+          }
+          break;
+        }
+      } catch (err: any) {
+        // Mirror single-request behavior: if every file in one chunk failed
+        // conversion (400 with detail.failed_files), record those failures and
+        // continue with the remaining chunks; rethrow if nothing succeeds overall.
+        const detail = err?.response?.data?.detail;
+        if (
+          err?.response?.status === 400 &&
+          detail &&
+          typeof detail === 'object' &&
+          Array.isArray(detail.failed_files)
+        ) {
+          filesProcessed += chunk.length;
+          lastValidationError = err;
+          failedFiles.push(...detail.failed_files);
+          if (Array.isArray(detail.errors)) errors.push(...detail.errors);
+          if (Array.isArray(detail.warnings)) warnings.push(...detail.warnings);
+          continue;
+        }
+        throw err;
       }
-    );
+    }
 
-    return response.data;
+    if (uploadedFiles.length === 0 && lastValidationError) {
+      throw lastValidationError;
+    }
+
+    return {
+      status: 'success',
+      message: `Successfully uploaded ${uploadedFiles.length} documents`,
+      uploaded_files: uploadedFiles,
+      warnings,
+      documents_directory: documentsDirectory,
+      document_extraction: documentExtraction,
+      failed_files: failedFiles.length > 0 ? failedFiles : undefined,
+      errors: errors.length > 0 ? errors : null,
+      limit_applied: limitApplied || undefined,
+      remaining_slots: remainingSlots,
+    };
   },
 
   processDocuments: async (sessionId: string, llmConfig?: any): Promise<DocumentProcessingResult> => {

@@ -460,6 +460,54 @@ def calculate_cost(input_tokens: int, output_tokens: int, pricing: Dict[str, flo
     return round(input_cost + output_cost, 6)
 
 
+def _plan_smart_batch_token_counts(
+    doc_tokens: List[int],
+    context_window_size: Optional[int] = None,
+) -> List[List[int]]:
+    """Mirror ``schematiq.discovery.batch_planner._smart_batches`` on token counts.
+
+    Uses the exact token budget and safety cap from ``batch_planner`` so cost
+    estimation matches the real smart-batching FFD bin-packing call count.
+    """
+    if not doc_tokens:
+        return []
+    try:
+        from schematiq.discovery.batch_planner import (
+            _SMART_SAFETY_MAX_DOCS_PER_BATCH,
+            _batch_token_budget,
+        )
+        token_budget = _batch_token_budget(context_window_size)
+        max_docs = _SMART_SAFETY_MAX_DOCS_PER_BATCH
+    except Exception:
+        cw = context_window_size if isinstance(context_window_size, int) and context_window_size > 0 else 8192
+        token_budget = max(cw - 750 - int(cw * 0.35), 256)
+        max_docs = 30
+
+    sorted_tokens = sorted(doc_tokens, reverse=True)
+    bins: List[List[int]] = []
+    bin_sums: List[int] = []
+
+    for tok in sorted_tokens:
+        if tok >= token_budget:
+            bins.append([tok])
+            bin_sums.append(tok)
+            continue
+
+        placed = False
+        for idx, b in enumerate(bins):
+            solo_oversized = len(b) == 1 and bin_sums[idx] >= token_budget
+            if not solo_oversized and len(b) < max_docs and bin_sums[idx] + tok <= token_budget:
+                b.append(tok)
+                bin_sums[idx] += tok
+                placed = True
+                break
+        if not placed:
+            bins.append([tok])
+            bin_sums.append(tok)
+
+    return bins
+
+
 def estimate_schema_discovery_cost(
     documents: List[str],
     batch_size: int,
@@ -471,7 +519,9 @@ def estimate_schema_discovery_cost(
     has_retriever: bool = True,
     query: str = "",
     initial_schema_tokens: Optional[int] = None,
-    document_token_counts: Optional[List[int]] = None
+    document_token_counts: Optional[List[int]] = None,
+    batch_strategy: str = "fixed",
+    schema_context_window: Optional[int] = None,
 ) -> PhaseEstimate:
     """
     Estimate cost for schema discovery phase.
@@ -502,15 +552,26 @@ def estimate_schema_discovery_cost(
     pricing = get_model_pricing(provider, model)
     
     # Calculate document statistics
+    per_doc_token_list = (
+        list(document_token_counts)
+        if document_token_counts is not None
+        else [count_tokens(doc) for doc in documents]
+    )
     total_doc_tokens, avg_doc_tokens, max_doc_tokens = count_tokens_in_documents(
         documents,
-        token_counts=document_token_counts
+        token_counts=per_doc_token_list
     )
-    num_documents = len(document_token_counts) if document_token_counts is not None else len(documents)
+    num_documents = len(per_doc_token_list)
     
     # Number of API calls = number of batches + 1 for observation unit discovery
+    strategy = (batch_strategy or "fixed").lower()
     batch_size = max(1, int(batch_size or 1))
-    num_batches = math.ceil(num_documents / batch_size)
+    if strategy == "smart":
+        planned_bins = _plan_smart_batch_token_counts(per_doc_token_list, schema_context_window)
+        num_batches = len(planned_bins)
+    else:
+        planned_bins = None
+        num_batches = math.ceil(num_documents / batch_size)
     num_api_calls = num_batches + 1  # +1 for observation unit discovery in first batch
     
     # === INPUT TOKENS CALCULATION ===
@@ -528,26 +589,37 @@ def estimate_schema_discovery_cost(
     else:
         avg_schema_columns = initial_schema_columns + avg_new_columns
         schema_tokens_per_call = avg_schema_columns * 50
-    
-    # Content tokens per batch - THIS IS THE KEY DIFFERENCE
-    if has_retriever:
-        # Retriever returns k passages per document in the batch
-        # Each passage is typically 200-500 tokens (based on retriever.passage_words setting)
-        passage_tokens = constants.get("retrieval_passage_avg_tokens", 250)
-        per_doc_tokens = min(avg_doc_tokens, retrieval_k * passage_tokens) if avg_doc_tokens > 0 else retrieval_k * passage_tokens
-        content_tokens_per_batch = per_doc_tokens * batch_size
-    else:
-        # No retriever: entire document content is sent
-        content_tokens_per_batch = avg_doc_tokens * batch_size
-    
-    # Total input per call
-    input_tokens_per_call = (
+
+    fixed_overhead_per_call = (
         system_prompt_tokens +
         user_template_tokens +
         query_tokens_estimate +
-        schema_tokens_per_call +
-        content_tokens_per_batch
+        schema_tokens_per_call
     )
+
+    # Content tokens across all batches - THIS IS THE KEY DIFFERENCE
+    passage_tokens = constants.get("retrieval_passage_avg_tokens", 250)
+    if planned_bins is not None:
+        if has_retriever:
+            cap = retrieval_k * passage_tokens
+            total_batch_content = sum(
+                min(tok, cap) if tok > 0 else cap
+                for b in planned_bins
+                for tok in b
+            )
+        else:
+            total_batch_content = sum(tok for b in planned_bins for tok in b)
+        total_batch_input = (fixed_overhead_per_call * num_batches) + total_batch_content
+    else:
+        if has_retriever:
+            # Retriever returns k passages per document in the batch
+            # Each passage is typically 200-500 tokens (based on retriever.passage_words setting)
+            per_doc_tokens = min(avg_doc_tokens, retrieval_k * passage_tokens) if avg_doc_tokens > 0 else retrieval_k * passage_tokens
+            content_tokens_per_batch = per_doc_tokens * batch_size
+        else:
+            # No retriever: entire document content is sent
+            content_tokens_per_batch = avg_doc_tokens * batch_size
+        total_batch_input = (fixed_overhead_per_call + content_tokens_per_batch) * num_batches
     
     # === OUTPUT TOKENS CALCULATION ===
     # Based on observed schema responses:
@@ -563,16 +635,16 @@ def estimate_schema_discovery_cost(
     
     # Add observation unit discovery (separate call with different prompt)
     obs_unit_content = (
-        min(avg_doc_tokens, retrieval_k * constants.get("retrieval_passage_avg_tokens", 250))
+        min(avg_doc_tokens, retrieval_k * passage_tokens)
         if has_retriever and avg_doc_tokens > 0
-        else (retrieval_k * constants.get("retrieval_passage_avg_tokens", 250) if has_retriever else avg_doc_tokens)
+        else (retrieval_k * passage_tokens if has_retriever else avg_doc_tokens)
     )
     obs_unit_input = (_OBSERVATION_UNIT_PROMPT_TOKENS or 600) + query_tokens_estimate + obs_unit_content
     obs_unit_thinking_tokens = _thinking_tokens_for_phase(provider, model, "observation_unit", constants)
     obs_unit_output = 200 + obs_unit_thinking_tokens  # Observation unit response + thinking
     
     # Total tokens
-    total_input = (input_tokens_per_call * num_batches) + obs_unit_input
+    total_input = total_batch_input + obs_unit_input
     total_output = (output_tokens_per_call * num_batches) + obs_unit_output
     
     # Calculate cost
@@ -605,6 +677,7 @@ def estimate_value_extraction_cost(
     include_caption_verification: bool = False,
     caption_verification_provider: str = "gemini",
     caption_verification_model: str = ModelNames.DEFAULT_VALUE_EXTRACTION,
+    max_units_per_document: Optional[int] = None,
 ) -> PhaseEstimate:
     """
     Estimate cost for value extraction phase.
@@ -648,8 +721,11 @@ def estimate_value_extraction_cost(
     # === API CALLS CALCULATION ===
     # Base: 1 extraction call per document
     # If observation units: +1 unit identification call per document
-    # Average ~1.5 units per document (some docs have multiple, some have 1)
+    # Average ~1.5 units per document (some docs have multiple, some have 1),
+    # capped by an explicit max_units_per_document (e.g. 1 for 1-row-per-doc).
     avg_units_per_doc = 1.5 if has_observation_units else 1.0
+    if max_units_per_document is not None and max_units_per_document >= 1:
+        avg_units_per_doc = min(avg_units_per_doc, float(max_units_per_document))
     
     if has_observation_units:
         # Unit identification calls + extraction calls
@@ -816,6 +892,9 @@ def estimate_schematiq_cost(
     include_caption_verification: bool = False,
     caption_verification_provider: str = "gemini",
     caption_verification_model: str = ModelNames.DEFAULT_VALUE_EXTRACTION,
+    batch_strategy: str = "fixed",
+    schema_context_window: Optional[int] = None,
+    max_units_per_document: Optional[int] = None,
 ) -> CostEstimateResult:
     """
     Estimate total cost for running ScheMatiQ pipeline.
@@ -867,7 +946,7 @@ def estimate_schematiq_cost(
                 f"context window ({schema_context:,} tokens). Consider splitting large documents."
             )
         
-        if avg_tokens * batch_size > schema_context * 0.7:
+        if (batch_strategy or "fixed").lower() == "fixed" and avg_tokens * batch_size > schema_context * 0.7:
             warnings.append(
                 f"Batch size {batch_size} with avg document size ({avg_tokens:,} tokens) "
                 f"may exceed context window. Consider reducing batch size."
@@ -893,7 +972,9 @@ def estimate_schematiq_cost(
         has_retriever=has_retriever,
         query=query,
         initial_schema_tokens=initial_schema_tokens,
-        document_token_counts=document_token_counts
+        document_token_counts=document_token_counts,
+        batch_strategy=batch_strategy,
+        schema_context_window=schema_context_window,
     )
     
     # Estimate value extraction phase
@@ -919,6 +1000,7 @@ def estimate_schematiq_cost(
         include_caption_verification=include_caption_verification,
         caption_verification_provider=caption_verification_provider,
         caption_verification_model=caption_verification_model,
+        max_units_per_document=max_units_per_document,
     )
     
     # Calculate totals
@@ -953,6 +1035,9 @@ def estimate_from_config(
     include_caption_verification: bool = False,
     caption_verification_provider: str = "gemini",
     caption_verification_model: str = ModelNames.DEFAULT_VALUE_EXTRACTION,
+    batch_strategy: str = "fixed",
+    schema_context_window: Optional[int] = None,
+    max_units_per_document: Optional[int] = None,
 ) -> CostEstimateResult:
     """
     Estimate cost from a ScheMatiQ configuration dictionary.
@@ -982,6 +1067,18 @@ def estimate_from_config(
     
     # Extract other config
     batch_size = config.get("documents_batch_size") or 1
+    batch_strategy = (config.get("batch_strategy") or "smart").lower()
+    schema_context_window = (
+        config.get("context_window_size")
+        if "context_window_size" in config
+        else schema_backend.get("context_window_size")
+    )
+    initial_obs_unit = config.get("initial_observation_unit")
+    max_units_per_document = (
+        initial_obs_unit.get("max_units_per_document")
+        if isinstance(initial_obs_unit, dict) and initial_obs_unit.get("max_units_per_document") is not None
+        else config.get("max_units_per_document")
+    )
     retriever_config = config.get("retriever") or {}
     retrieval_k = retriever_config.get("k", 15)
     has_retriever = bool(retriever_config)  # True if retriever is configured
@@ -1015,5 +1112,8 @@ def estimate_from_config(
         include_caption_verification=include_caption_verification,
         caption_verification_provider=caption_verification_provider,
         caption_verification_model=caption_verification_model,
+        batch_strategy=batch_strategy,
+        schema_context_window=schema_context_window,
+        max_units_per_document=max_units_per_document,
     )
 

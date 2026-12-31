@@ -666,16 +666,26 @@ class ScheMatiQRunner(WebSocketBroadcasterMixin):
         initial_cost_estimate_usd = 0.0
         initial_calls_estimate = 0
 
+        def _build_llm_stats(tracker: LLMCallTracker, cost_data: Dict[str, Any]) -> Dict[str, Any]:
+            return {
+                "total_calls": tracker.get_total(),
+                "current_cost_usd": cost_data.get("total_cost_usd", 0.0),
+                "estimated_cost_usd": initial_cost_estimate_usd,
+                "estimated_calls": initial_calls_estimate,
+                "per_stage": tracker.get_counts(),
+                "total_input_tokens": cost_data.get("total_input_tokens", 0),
+                "total_output_tokens": cost_data.get("total_output_tokens", 0),
+                "total_thinking_tokens": cost_data.get("total_thinking_tokens", 0),
+                "total_cached_tokens": cost_data.get("total_cached_tokens", 0),
+                "cache_storage_cost_usd": cost_data.get("cache_storage_cost_usd", 0.0),
+                "estimated_calls_fallback": cost_data.get("estimated_calls", 0),
+            }
+
         async def update_progress(step_name: str, step_progress: float = 0.0, details: Dict[str, Any] = None):
             nonlocal current_step
             llm_tracker = LLMCallTracker.get_instance()
             current_cost_data = llm_tracker.calculate_current_cost()
-            llm_stats = {
-                "total_calls": llm_tracker.get_total(),
-                "current_cost_usd": current_cost_data["total_cost_usd"],
-                "estimated_cost_usd": initial_cost_estimate_usd,
-                "estimated_calls": initial_calls_estimate
-            }
+            llm_stats = _build_llm_stats(llm_tracker, current_cost_data)
             if details is None:
                 details = {}
             details["llm_stats"] = llm_stats
@@ -1049,12 +1059,9 @@ class ScheMatiQRunner(WebSocketBroadcasterMixin):
             session.statistics = statistics
             session.status = SessionStatus.COMPLETED
             final_cost_data = llm_tracker.calculate_current_cost()
-            session.metadata.processing_stats["llm_stats"] = {
-                "total_calls": llm_tracker.get_total(),
-                "current_cost_usd": final_cost_data.get("total_cost_usd", 0.0),
-                "estimated_cost_usd": initial_cost_estimate_usd,
-                "estimated_calls": initial_calls_estimate,
-            }
+            session.metadata.processing_stats["llm_stats"] = _build_llm_stats(
+                llm_tracker, final_cost_data
+            )
             if session.metadata.finish_observation_unit_rediscovery_run(completed=True):
                 logger.info("Cleared pending_observation_unit_rediscovery after successful rediscovery")
                 # An imported (UPLOAD-type) session that just completed a

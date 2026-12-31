@@ -224,3 +224,76 @@ def test_estimate_from_config_handles_null_retriever_zero_batch_and_non_gemini_f
     # Uppercase / trailing whitespace extensions still classify as PDF.
     assert estimate_tokens_from_file_size("REPORT.PDF ", 1_813_000) == estimate_tokens_from_file_size("report.pdf", 1_813_000)
     assert estimate_figures_from_file("REPORT.PDF ", 1_500_000) == 5
+
+
+def test_smart_batch_strategy_matches_batch_planner_call_count():
+    # 20 short docs of 500 tokens each: default smart budget (~4575 tok) packs ~9 per bin -> 3 batches + 1 obs = 4 calls.
+    short_docs = [500] * 20
+    est_smart = estimate_schema_discovery_cost(
+        documents=[],
+        batch_size=1,
+        max_output_tokens=65_536,
+        provider="gemini",
+        model=ModelNames.GEMINI_38_FLASH,
+        has_retriever=False,
+        document_token_counts=short_docs,
+        batch_strategy="smart",
+    )
+    est_fixed = estimate_schema_discovery_cost(
+        documents=[],
+        batch_size=1,
+        max_output_tokens=65_536,
+        provider="gemini",
+        model=ModelNames.GEMINI_38_FLASH,
+        has_retriever=False,
+        document_token_counts=short_docs,
+        batch_strategy="fixed",
+    )
+    assert est_fixed.api_calls == 21
+    assert est_smart.api_calls == 4  # 3 packed batches + 1 obs unit call
+    assert est_smart.cost_usd < est_fixed.cost_usd
+
+    # Long docs (~10k tokens each) exceed the 4575 default smart budget -> 1 doc per batch (matches fixed batch_size=1).
+    long_docs = [10_000] * 10
+    est_long_smart = estimate_schema_discovery_cost(
+        documents=[],
+        batch_size=1,
+        max_output_tokens=65_536,
+        provider="gemini",
+        model=ModelNames.GEMINI_38_FLASH,
+        has_retriever=False,
+        document_token_counts=long_docs,
+        batch_strategy="smart",
+    )
+    assert est_long_smart.api_calls == 11
+
+
+def test_max_units_per_document_caps_value_extraction_calls():
+    doc_counts = [5_000] * 20
+    est_default = estimate_value_extraction_cost(
+        documents=[],
+        num_columns=10,
+        retrieval_k=15,
+        max_output_tokens=65_536,
+        provider="gemini",
+        model=ModelNames.GEMINI_35_FLASH_LITE,
+        has_observation_units=True,
+        document_token_counts=doc_counts,
+        use_retriever=False,
+    )
+    est_one_per_doc = estimate_value_extraction_cost(
+        documents=[],
+        num_columns=10,
+        retrieval_k=15,
+        max_output_tokens=65_536,
+        provider="gemini",
+        model=ModelNames.GEMINI_35_FLASH_LITE,
+        has_observation_units=True,
+        document_token_counts=doc_counts,
+        use_retriever=False,
+        max_units_per_document=1,
+    )
+    # Default: 20 unit_id + 30 extraction = 50 calls. Capped at 1 unit/doc: 20 + 20 = 40 calls.
+    assert est_default.api_calls == 50
+    assert est_one_per_doc.api_calls == 40
+    assert est_one_per_doc.cost_usd < est_default.cost_usd
