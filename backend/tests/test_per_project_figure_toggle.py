@@ -120,17 +120,17 @@ def test_config_and_metadata_preserve_and_default_enable_figure_extraction(tmp_p
         value_extraction_backend=LLMConfig(provider="gemini", model="gemini-3.5-flash-lite"),
         output_path="out.json",
     )
-    assert default_cfg.enable_figure_extraction is True
+    assert default_cfg.enable_figure_extraction is False
 
-    off_cfg = default_cfg.model_copy(update={"enable_figure_extraction": False})
-    converted = convert_config_to_schematiq_format(off_cfg, "sess-1", tmp_path, [str(tmp_path)])
-    assert converted["enable_figure_extraction"] is False
+    on_cfg = default_cfg.model_copy(update={"enable_figure_extraction": True})
+    converted = convert_config_to_schematiq_format(on_cfg, "sess-1", tmp_path, [str(tmp_path)])
+    assert converted["enable_figure_extraction"] is True
 
     meta = SessionMetadata(source="test")
-    assert meta.enable_figure_extraction is True
-    assert dp.session_figures_enabled(None) is True
-    assert dp.session_figures_enabled(SimpleNamespace(metadata=meta)) is True
+    assert meta.enable_figure_extraction is False
+    assert dp.session_figures_enabled(None) is False
+    assert dp.session_figures_enabled(SimpleNamespace(metadata=meta)) is False
     assert dp.session_figures_enabled(
-        SimpleNamespace(metadata=SessionMetadata(source="test", enable_figure_extraction=False))
-    ) is False
+        SimpleNamespace(metadata=SessionMetadata(source="test", enable_figure_extraction=True))
+    ) is True
 

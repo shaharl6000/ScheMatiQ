@@ -805,9 +805,40 @@ class ScheMatiQRunner(WebSocketBroadcasterMixin):
                 "loaded_documents": len(documents)
             })
 
-            # Cost estimate
+            # Cost estimate (using enforced models and actual extracted figures if enabled)
             try:
-                cost_estimate = estimate_from_config(documents, schematiq_config)
+                est_config = dict(schematiq_config)
+                est_config["schema_creation_backend"] = enforce_release_llm_config(
+                    schematiq_config["schema_creation_backend"], is_schema_creation=True
+                )
+                est_config["value_extraction_backend"] = enforce_release_llm_config(
+                    schematiq_config["value_extraction_backend"], is_schema_creation=False
+                )
+                figure_counts = None
+                if est_config.get("enable_figure_extraction", False):
+                    active_dirs = est_config.get("docs_path", [])
+                    if isinstance(active_dirs, str):
+                        active_dirs = [active_dirs]
+                    figure_counts = []
+                    for fname in filenames:
+                        stem = Path(fname).stem
+                        count = 0
+                        for dp in active_dirs:
+                            manifest_path = Path(dp) / "figures" / stem / "manifest.json"
+                            if manifest_path.is_file():
+                                try:
+                                    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                                    count = len(manifest.get("figures", []))
+                                except Exception:
+                                    count = 0
+                                break
+                        figure_counts.append(count)
+                cost_estimate = estimate_from_config(
+                    documents,
+                    est_config,
+                    figure_counts=figure_counts,
+                    include_caption_verification=False,
+                )
                 initial_cost_estimate_usd = cost_estimate.total_cost_usd
                 initial_calls_estimate = cost_estimate.total_api_calls
                 logger.info(f"Initial cost estimate: ${initial_cost_estimate_usd}, calls: {initial_calls_estimate}")

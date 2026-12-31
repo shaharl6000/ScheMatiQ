@@ -524,7 +524,12 @@ def test_preprocess_uploaded_file_extracts_before_convert_and_persists_after(pen
     shutil.copy2(source, dest)
 
     documents_dir = tmp_path / "documents"
-    result = dp.preprocess_uploaded_file(dest, original_filename="seattle_homeland.pdf", documents_dir=documents_dir)
+    result = dp.preprocess_uploaded_file(
+        dest,
+        original_filename="seattle_homeland.pdf",
+        documents_dir=documents_dir,
+        enable_figure_extraction=True,
+    )
 
     assert result.success
     assert calls["extract"] == ("seattle_homeland.pdf", documents_dir, "seattle_homeland.pdf")
@@ -548,7 +553,11 @@ def test_preprocess_uploaded_file_defaults_figures_dir_to_source_parent(pending_
     dest = pending_dir / "seattle_homeland.pdf"
     shutil.copy2(source, dest)
 
-    dp.preprocess_uploaded_file(dest, original_filename="seattle_homeland.pdf")
+    dp.preprocess_uploaded_file(
+        dest,
+        original_filename="seattle_homeland.pdf",
+        enable_figure_extraction=True,
+    )
     assert calls["documents_dir"] == pending_dir
 
 
@@ -569,7 +578,12 @@ def test_preprocess_uploaded_file_cleans_up_figure_tmp_dir_when_conversion_fails
     dest.write_bytes(b"%PDF-1.4 fake")
     documents_dir = tmp_path / "documents"
 
-    result = dp.preprocess_uploaded_file(dest, original_filename="whatever.pdf", documents_dir=documents_dir)
+    result = dp.preprocess_uploaded_file(
+        dest,
+        original_filename="whatever.pdf",
+        documents_dir=documents_dir,
+        enable_figure_extraction=True,
+    )
 
     assert not result.success
     assert not fake_tmp.exists()  # cleaned up rather than leaked
@@ -633,11 +647,11 @@ def test_commit_same_stem_pdfs_get_distinct_figure_stems(pending_dir, tmp_path, 
 
     first = pending_dir / "report.pdf"
     first.write_bytes(b"%PDF-1.4 fake-1")
-    dp.commit_document_to_documents_dir(first, documents_dir)
+    dp.commit_document_to_documents_dir(first, documents_dir, enable_figure_extraction=True)
 
     second = pending_dir / "report.pdf"
     second.write_bytes(b"%PDF-1.4 fake-2")
-    dp.commit_document_to_documents_dir(second, documents_dir)
+    dp.commit_document_to_documents_dir(second, documents_dir, enable_figure_extraction=True)
 
     assert persisted_stems == ["report", "report_1"]
     # The de-duplicated .txt file matches the figure_stem it was persisted
@@ -675,7 +689,7 @@ def test_figure_extraction_end_to_end_produces_manifest(pending_dir, tmp_path):
     shutil.copy2(source, dest)
 
     documents_dir = tmp_path / "documents"
-    result = dp.commit_document_to_documents_dir(dest, documents_dir)
+    result = dp.commit_document_to_documents_dir(dest, documents_dir, enable_figure_extraction=True)
     assert result is not None
 
     manifest_path = documents_dir / "figures" / result.stem / "manifest.json"
@@ -696,7 +710,7 @@ def test_figure_extraction_captionless_image_yields_zero_figures(pending_dir, tm
     shutil.copy2(source, dest)
 
     documents_dir = tmp_path / "documents"
-    result = dp.commit_document_to_documents_dir(dest, documents_dir)
+    result = dp.commit_document_to_documents_dir(dest, documents_dir, enable_figure_extraction=True)
     assert result is not None
     assert not (documents_dir / "figures" / result.stem).exists()
 

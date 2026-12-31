@@ -37,7 +37,7 @@ describe('Per-project PDF figure extraction toggle', () => {
     container.remove();
   });
 
-  it('defaults to enabled and emits enableFigureExtraction patch on click', () => {
+  it('defaults to disabled and emits enableFigureExtraction patch on click', () => {
     const onChange = jest.fn();
 
     act(() => {
@@ -56,24 +56,24 @@ describe('Per-project PDF figure extraction toggle', () => {
 
     const checkbox = container.querySelector('#adv-enable-figures') as HTMLButtonElement | null;
     expect(checkbox).not.toBeNull();
-    expect(checkbox?.getAttribute('aria-checked')).toBe('true');
+    expect(checkbox?.getAttribute('aria-checked')).toBe('false');
 
     act(() => {
       checkbox?.click();
     });
 
-    expect(onChange).toHaveBeenCalledWith({ enableFigureExtraction: false });
+    expect(onChange).toHaveBeenCalledWith({ enableFigureExtraction: true });
   });
 
   it('propagates enable_figure_extraction into buildConfig', () => {
     const defaultCfg = buildConfig('What was decided?', '');
-    expect(defaultCfg.enable_figure_extraction).toBe(true);
+    expect(defaultCfg.enable_figure_extraction).toBe(false);
 
-    const disabledCfg = buildConfig('What was decided?', '', {
+    const enabledCfg = buildConfig('What was decided?', '', {
       ...WORKSPACE_DEFAULT_ADVANCED,
-      enableFigureExtraction: false,
+      enableFigureExtraction: true,
     });
-    expect(disabledCfg.enable_figure_extraction).toBe(false);
+    expect(enabledCfg.enable_figure_extraction).toBe(true);
   });
 });
 

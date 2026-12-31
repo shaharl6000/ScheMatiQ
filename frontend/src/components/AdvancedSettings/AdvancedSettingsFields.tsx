@@ -79,7 +79,7 @@ export const RETRIEVER_DEFAULTS = {
 
 export const DEFAULT_ADVANCED_SETTINGS: AdvancedSettingsValue = {
   skipValueExtraction: false,
-  enableFigureExtraction: true,
+  enableFigureExtraction: false,
   maxKeysSchema: DEFAULT_MAX_KEYS_SCHEMA,
   batchStrategy: 'smart',
   documentsBatchSize: DEFAULT_DOCUMENTS_BATCH_SIZE,
@@ -175,7 +175,7 @@ export function AdvancedSettingsFields({
         />
         <Label htmlFor="adv-enable-figures" className="text-sm cursor-pointer inline-flex items-center gap-1.5">
           Extract figures and tables from PDFs
-          <InfoTooltip text="Parse captioned figures and tables from PDF documents and include them during extraction. Turn off for text-only documents (such as court rulings) for faster uploads and lower token usage." />
+          <InfoTooltip text="Parse captioned figures and tables from PDF documents and include them during extraction. Off by default for faster uploads and lower token usage; turn on when key information lives in charts, plots, or embedded tables." />
         </Label>
       </div>
 
